@@ -12,6 +12,12 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+.rec-level { height: 10px; margin: 12px 0; border-radius: 5px; background: var(--line); overflow: hidden; }
+.rec-level > div { height: 100%; width: 0; background: var(--accent); transition: width 60ms linear; }
+.rec-level.recording > div { background: var(--bad); }
+.rec-status { text-align: center; font-size: 20px; font-weight: 600; min-height: 1.5em; }
+.rec-status.recording { color: var(--bad); }
+.rec-wave { display: block; width: 100%; height: 90px; margin-top: 12px; }
 body { margin: 0; background: var(--bg); color: var(--ink); overflow-x: hidden;
   font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 button, select, input { font: inherit; color: inherit; }
@@ -204,6 +210,7 @@ table.set td:first-child { width: 40%; }
     <button class="ghost" data-nav="home">Home</button>
     <button class="ghost" data-nav="tuner">Tuner</button>
     <button class="ghost" data-nav="strings">Tune strings</button>
+    <button class="ghost" data-nav="record">Record</button>
     <button class="ghost" data-nav="editor">Editor</button>
     <button class="ghost" data-nav="theory">Theory</button>
     <button class="ghost" data-nav="settings">Settings</button>
@@ -665,7 +672,7 @@ const STORE_KEY = 'violin-trainer.v1';
 const SENSITIVITY = { easy: { green: 20, yellow: 45 }, medium: { green: 5, yellow: 15 }, hard: { green: 2, yellow: 8 } };
 const DEFAULT_SETTINGS = {
   sensitivity: 'medium', a4: 440, waitAccept: 'tune', waitGiveUp: false,
-  showFingers: true, showNames: false, halo: true, combos: true, synthVol: 0.8, metroVol: 0.5, editorBpm: 90,
+  showFingers: true, showNames: false, halo: true, combos: true, synthVol: 0.8, metroVol: 0.5, editorBpm: 90, recPause: 1.5,
 };
 const PASS_ACC = 0.8;
 let settings = { ...DEFAULT_SETTINGS };
@@ -2039,6 +2046,173 @@ function stringsView() {
 }
 
 /* =========================================================================
+   Record: waits for you to play, records until you pause, plays the take back, listens again
+   ========================================================================= */
+const REC_PREROLL_S = 0.4;  // kept from before the sound started, so the first note's attack isn't cut
+const REC_TAIL_S = 0.3;     // silence kept after the last note
+const REC_MIN_S = 0.5;      // shorter sounds (a knock, a cough) are not a take
+const REC_MAX_S = 60;
+const REC = {
+  state: 'off',             // off | waiting | recording | playing
+  node: null, sink: null, src: null,
+  pre: [], preS: 0, chunks: [], lenS: 0, quietS: 0, loud: 0, noise: 0.004,
+  take: null, takeNo: 0,
+  async start() {
+    if (!(await Mic.start())) return false;
+    const c = Sound.ctx();
+    // ScriptProcessor is deprecated but runs everywhere, Safari included, without a separate
+    // worklet file. Its output goes through a muted gain: a node only runs while connected.
+    this.node = c.createScriptProcessor(2048, 1, 1);
+    this.sink = c.createGain();
+    this.sink.gain.value = 0;
+    this.node.onaudioprocess = e => this.onChunk(e.inputBuffer.getChannelData(0));
+    Mic.source.connect(this.node);
+    this.node.connect(this.sink).connect(c.destination);
+    this.wait();
+    return true;
+  },
+  stop() {
+    if (this.node) { this.node.onaudioprocess = null; this.node.disconnect(); if (Mic.source) try { Mic.source.disconnect(this.node); } catch (e) { /* already gone */ } }
+    if (this.sink) this.sink.disconnect();
+    if (this.src) { this.src.onended = null; try { this.src.stop(); } catch (e) { /* not started */ } }
+    this.node = this.sink = this.src = null;
+    this.state = 'off';
+    this.pre = []; this.chunks = [];
+  },
+  wait() {
+    Object.assign(this, { state: 'waiting', pre: [], preS: 0, chunks: [], lenS: 0, quietS: 0, loud: 0 });
+    recChanged();
+  },
+  onChunk(input) {
+    if (this.state !== 'waiting' && this.state !== 'recording') return;
+    const x = Float32Array.from(input);   // the browser reuses its buffer
+    let ss = 0;
+    for (const v of x) ss += v * v;
+    const rms = Math.sqrt(ss / x.length), secs = x.length / Sound.ctx().sampleRate;
+    // Thresholds follow the room: a few times the background level, with a floor for quiet rooms.
+    const startAt = Math.max(0.015, this.noise * 4), quietBelow = startAt * 0.6;
+    if (this.state === 'waiting') {
+      this.pre.push(x); this.preS += secs;
+      while (this.pre.length > 1 && this.preS - secs > REC_PREROLL_S) this.preS -= this.pre.shift().length / Sound.ctx().sampleRate;
+      if (rms < startAt) { this.loud = 0; this.noise = Math.min(0.05, this.noise * 0.95 + rms * 0.05); return; }
+      if (++this.loud < 2) return;   // two loud chunks in a row (about 0.1 s): playing, not a click
+      Object.assign(this, { state: 'recording', chunks: this.pre, lenS: this.preS, pre: [], quietS: 0 });
+      recChanged();
+      return;
+    }
+    this.chunks.push(x); this.lenS += secs;
+    this.quietS = rms < quietBelow ? this.quietS + secs : 0;
+    if (this.quietS >= settings.recPause || this.lenS >= REC_MAX_S) this.finish();
+  },
+  finish() {
+    const sr = Sound.ctx().sampleRate;
+    const soundS = this.lenS - this.quietS;
+    if (soundS < REC_MIN_S + REC_PREROLL_S) return this.wait();
+    const n = Math.min(Math.round((soundS + REC_TAIL_S) * sr), this.chunks.reduce((a, c) => a + c.length, 0));
+    const buf = Sound.ctx().createBuffer(1, n, sr);
+    const out = buf.getChannelData(0);
+    let o = 0;
+    for (const c of this.chunks) { if (o >= n) break; out.set(c.subarray(0, n - o), o); o += c.length; }
+    this.take = buf; this.takeNo++;
+    this.chunks = [];
+    this.play();
+  },
+  /** Plays the last take. The microphone is ignored meanwhile, or it would record the playback. */
+  play() {
+    if (!this.take) return;
+    if (this.src) { this.src.onended = null; try { this.src.stop(); } catch (e) { /* not started */ } }
+    const session = this.state !== 'off';
+    if (session) this.state = 'playing';
+    const c = Sound.ctx();
+    this.src = c.createBufferSource();
+    this.src.buffer = this.take;
+    this.src.connect(c.destination);
+    // A short gap after playback lets the room go quiet before listening again.
+    this.src.onended = () => { this.src = null; if (this.state === 'playing') setTimeout(() => { if (this.state === 'playing') this.wait(); }, 300); else recChanged(); };
+    this.src.start();
+    recChanged();
+  },
+};
+
+function recChanged() { if (currentView === 'record') renderView(); }
+
+function recStatusText() {
+  if (REC.state === 'waiting') return REC.take ? 'Listening… play again when you are ready.' : 'Listening… start playing.';
+  if (REC.state === 'recording') return `● Recording ${REC.lenS.toFixed(1)} s`;
+  if (REC.state === 'playing') return `▶ Playing take ${REC.takeNo}`;
+  return REC.take ? `Last take: ${REC.take.duration.toFixed(1)} s` : 'Press Start, then play.';
+}
+
+/** Each frame: the level bar and the recording clock. */
+function recordHandler() {
+  const bar = document.querySelector('.rec-level');
+  if (bar) { bar.firstChild.style.width = Math.min(100, Live.rms * 400) + '%'; bar.classList.toggle('recording', REC.state === 'recording'); }
+  const st = document.getElementById('rec-status');
+  if (st && REC.state === 'recording') st.textContent = recStatusText();
+  return { state: Live.silent ? 'silence' : 'nopitch' };
+}
+
+function drawTakeWave() {
+  const cv = document.getElementById('rec-wave');
+  if (!cv || !REC.take) return;
+  const W = cv.clientWidth || 600, H = cv.clientHeight || 90, dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext('2d');
+  g.scale(dpr, dpr);
+  const x = REC.take.getChannelData(0), step = Math.max(1, Math.floor(x.length / W));
+  let peak = 1e-6;
+  for (const v of x) peak = Math.max(peak, Math.abs(v));
+  g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+  for (let px = 0; px < W; px++) {
+    let m = 0;
+    for (let i = px * step; i < Math.min(x.length, (px + 1) * step); i++) m = Math.max(m, Math.abs(x[i]));
+    const hgt = Math.max(1, (m / peak) * (H - 4));
+    g.fillRect(px, (H - hgt) / 2, 1, hgt);
+  }
+}
+
+/** 16-bit mono WAV, so a take can be kept or shared. */
+function takeToWav(buf) {
+  const x = buf.getChannelData(0), sr = buf.sampleRate;
+  const out = new DataView(new ArrayBuffer(44 + x.length * 2));
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) out.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, 'RIFF'); out.setUint32(4, 36 + x.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, sr, true); out.setUint32(28, sr * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  str(36, 'data'); out.setUint32(40, x.length * 2, true);
+  for (let i = 0; i < x.length; i++) out.setInt16(44 + i * 2, clamp(x[i], -1, 1) * 0x7fff, true);
+  return new Blob([out], { type: 'audio/wav' });
+}
+function downloadTake() {
+  const a = h('a', { href: URL.createObjectURL(takeToWav(REC.take)), download: `violin-take-${today()}-${REC.takeNo}.wav` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function recordView() {
+  const on = REC.state !== 'off', busy = REC.state === 'recording' || REC.state === 'playing';
+  const pauseVal = h('span', { class: 'muted' }, `${settings.recPause.toFixed(1)} s`);
+  return h('div', {}, h('div', { class: 'card' },
+    h('h2', {}, 'Record and listen'),
+    h('p', { class: 'muted small', style: 'margin-top:0' },
+      'Start a session and play. When you stop for a moment, you hear what you just played, then the app listens again. ',
+      'The microphone is ignored while a take plays back, so it doesn\'t record itself.'),
+    h('div', { class: 'rec-level' }, h('div')),
+    h('div', { class: 'rec-status' + (REC.state === 'recording' ? ' recording' : ''), id: 'rec-status' }, recStatusText()),
+    h('div', { class: 'row', style: 'justify-content:center;margin-top:8px' },
+      on ? h('button', { class: 'primary', onclick: () => { REC.stop(); Mic.stop(); renderView(); } }, '■ Stop session')
+        : h('button', { class: 'primary', onclick: async () => { if (await REC.start()) renderView(); } }, '● Start session'),
+      REC.take ? h('button', { disabled: busy, onclick: () => REC.play() }, '▶ Play last take') : null,
+      REC.take ? h('button', { disabled: busy, onclick: downloadTake }, 'Download') : null),
+    REC.take ? h('canvas', { class: 'rec-wave', id: 'rec-wave' }) : null,
+    h('label', { class: 'row small', style: 'margin-top:12px' }, 'Play back after a pause of',
+      h('input', { type: 'range', min: 0.8, max: 4, step: 0.1, value: settings.recPause,
+        oninput: e => { settings.recPause = +e.target.value; pauseVal.textContent = `${settings.recPause.toFixed(1)} s`; Store.save(); } }), pauseVal)));
+}
+
+/* =========================================================================
    Editor: write or change a piece; it's saved to My pieces
    ========================================================================= */
 let ED = null;
@@ -2527,7 +2701,7 @@ function updateRefChip() { document.getElementById('chip-ref').textContent = `A4
      #home #tuner #strings #editor #theory #settings #drill/<track>/<piece>
    ========================================================================= */
 let currentView = 'home';
-const MIC_VIEWS = ['drill', 'tuner', 'strings'];
+const MIC_VIEWS = ['drill', 'tuner', 'strings', 'record'];
 
 function renderView() {
   const view = document.getElementById('view');
@@ -2538,6 +2712,7 @@ function renderView() {
   else if (currentView === 'drill' && D) { view.append(drillView()); drawScore(); drawStatus(); }
   else if (currentView === 'tuner') view.append(tunerView());
   else if (currentView === 'strings') view.append(stringsView());
+  else if (currentView === 'record') { view.append(recordView()); drawTakeWave(); }
   else if (currentView === 'editor') { view.append(editorView()); drawEditor(); }
   else if (currentView === 'theory') view.append(theoryView());
   else if (currentView === 'settings') view.append(settingsView());
@@ -2548,10 +2723,13 @@ function renderView() {
 
 function go(v) {
   if (v !== 'drill') { stopRun(); D = null; }
+  // The recorder hangs off the microphone, which other pages keep running.
+  if (v !== 'record') REC.stop();
   if (!MIC_VIEWS.includes(v)) Mic.stop();
   if (ED && ED.playing) { Sound.stopAll(); clearTimeout(ED.playing); ED.playing = null; }
-  Live.handler = v === 'tuner' ? tunerHandler : v === 'strings' ? stringsHandler : null;
-  Live.onStop = v === 'tuner' ? tunerStopped : v === 'strings' ? () => { if (currentView === 'strings') renderView(); } : null;
+  Live.handler = v === 'tuner' ? tunerHandler : v === 'strings' ? stringsHandler : v === 'record' ? recordHandler : null;
+  Live.onStop = v === 'tuner' ? tunerStopped : v === 'strings' ? () => { if (currentView === 'strings') renderView(); }
+    : v === 'record' ? () => { REC.stop(); recChanged(); } : null;
   Live.debug = v === 'tuner' ? drawDebug : null;
   Scoring.active = v === 'tuner' && Mic.on;
   currentView = v;
@@ -2576,7 +2754,7 @@ function openRoute() {
     const idx = track ? track.levels.findIndex(l => l.id === decodeURIComponent(raw)) : -1;
     if (idx >= 0) { session = null; return openLevel(trackId, idx); }
   }
-  go(['tuner', 'strings', 'editor', 'theory', 'settings'].includes(view) ? view : 'home');
+  go(['tuner', 'strings', 'record', 'editor', 'theory', 'settings'].includes(view) ? view : 'home');
 }
 
 /* =========================================================================
