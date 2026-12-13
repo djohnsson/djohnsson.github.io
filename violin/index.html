@@ -18,6 +18,23 @@
 .rec-status { text-align: center; font-size: 20px; font-weight: 600; min-height: 1.5em; }
 .rec-status.recording { color: var(--bad); }
 .rec-wave { display: block; width: 100%; height: 90px; margin-top: 12px; }
+.scan-live { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+.scan-live.mirror video, .scan-live.mirror canvas { transform: scaleX(-1); }
+.scan-live canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+.scan-live video { display: block; width: 100%; max-height: 65vh; object-fit: contain; }
+/* A frame to aim at: the music should fill it. */
+.scan-meter { margin-top: 10px; font-weight: 600; color: var(--muted); }
+.scan-meter.ok { color: var(--ok); } .scan-meter.warn { color: var(--warn); } .scan-meter.bad { color: var(--bad); }
+.scan-crop-wrap { width: 100%; position: relative; }
+.scan-tip { position: absolute; pointer-events: none; background: var(--card, #1f2430); color: inherit; border: 1px solid var(--line, #444);
+  border-radius: 6px; padding: 4px 8px; font-size: 13px; max-width: 280px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); z-index: 5; }
+.scan-tip[hidden] { display: none; }
+.scan-parts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+.scan-crop-wrap canvas { display: block; max-width: 100%; touch-action: none; border-radius: 6px; }
+.scan-error { color: var(--bad); font-weight: 600; }
+.scan-warn { color: var(--warn); margin: 6px 0 10px; padding-left: 18px; }
+.scan-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); }
+.scan-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 body { margin: 0; background: var(--bg); color: var(--ink); overflow-x: hidden;
   font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 button, select, input { font: inherit; color: inherit; }
@@ -212,6 +229,7 @@ table.set td:first-child { width: 40%; }
     <button class="ghost" data-nav="strings">Tune strings</button>
     <button class="ghost" data-nav="record">Record</button>
     <button class="ghost" data-nav="editor">Editor</button>
+    <button class="ghost" data-nav="scan">Scan</button>
     <button class="ghost" data-nav="theory">Theory</button>
     <button class="ghost" data-nav="settings">Settings</button>
   </nav>
@@ -348,7 +366,7 @@ function parsePositionWords(text) {
 /* =========================================================================
    MusicXML in and out
    A piece is { title, composer, fifths, beats, beatType, clef, bpm, measureLengths, slurs, notes }
-   and a note is { midi, isRest, vexDuration, dotted, step, alter, octave, staccato, position, openString }.
+   and a note is { midi, isRest, vexDuration, dotted, step, alter, octave, staccato, position, openString, bow ('up' | 'down') }.
    ========================================================================= */
 const TYPE_TO_DUR = { whole: 'w', half: 'h', quarter: 'q', eighth: '8', '16th': '16', '32nd': '32', '64th': '64' };
 const DUR_TO_TYPE = { w: 'whole', h: 'half', q: 'quarter', 8: 'eighth', 16: '16th', 32: '32nd', 64: '64th' };
@@ -404,7 +422,7 @@ function parseMusicXML(xmlText) {
     if (pm) bpm = Math.round(parseFloat(pm.textContent));
   }
 
-  const notes = [], measureLengths = [], slurs = [];
+  const notes = [], measureLengths = [], slurs = [], lineStarts = [];
   const openSlurs = {};
   let currentPosition = null;
   let voice = null; // keep one voice: the first one that appears
@@ -412,6 +430,10 @@ function parseMusicXML(xmlText) {
   for (const measure of part.querySelectorAll(':scope > measure')) {
     let count = 0;
     for (const el of measure.children) {
+      if (el.tagName === 'print') {
+        if (el.getAttribute('new-system') === 'yes' && measureLengths.length) lineStarts.push(measureLengths.length);
+        continue;
+      }
       if (el.tagName === 'attributes') {
         const dv = el.querySelector('divisions');
         if (dv) divisions = parseInt(dv.textContent, 10) || divisions;
@@ -456,6 +478,8 @@ function parseMusicXML(xmlText) {
         if (currentPosition === 3) noteObj.position = 3;
         const fing = el.querySelector(':scope > notations > technical > fingering');
         if (fing && fing.textContent.trim() === '0') noteObj.openString = true;
+        if (el.querySelector(':scope > notations > technical > up-bow')) noteObj.bow = 'up';
+        else if (el.querySelector(':scope > notations > technical > down-bow')) noteObj.bow = 'down';
       }
       notes.push(noteObj);
       for (const s of el.querySelectorAll(':scope > notations > slur')) {
@@ -473,7 +497,8 @@ function parseMusicXML(xmlText) {
   if (!notes.some(n => !n.isRest)) throw new Error('no playable notes found in this score');
   // Trailing empty measures (e.g. a part that rests at the end) are just noise here.
   while (measureLengths.length && measureLengths[measureLengths.length - 1] === 0) measureLengths.pop();
-  return { title, composer, partNote, clef, fifths: clamp(fifths, -7, 7), beats, beatType, bpm, measureLengths, slurs, notes };
+  return { title, composer, partNote, clef, fifths: clamp(fifths, -7, 7), beats, beatType, bpm, measureLengths, slurs, notes,
+    lineStarts: lineStarts.filter(i => i < measureLengths.length) };
 }
 
 async function mxlToXmlText(arrayBuffer) {
@@ -529,6 +554,7 @@ function notesToMusicXML(p) {
   let idx = 0, xml = '';
   bars.forEach((bar, bi) => {
     xml += `    <measure number="${bi + 1}">\n`;
+    if (bi > 0 && lengths && p.lineStarts && p.lineStarts.includes(bi)) xml += '      <print new-system="yes"/>\n';
     if (bi === 0) {
       xml += `      <attributes><divisions>${DIV}</divisions><key><fifths>${p.fifths || 0}</fifths></key>` +
         `<time><beats>${p.beats || 4}</beats><beat-type>${p.beatType || 4}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>\n`;
@@ -546,7 +572,8 @@ function notesToMusicXML(p) {
       const words = inThird && !prevThird ? 'III' : (!n.isRest && !inThird && prevThird ? 'I' : null);
       if (words) xml += `      <direction placement="above"><direction-type><words>${words}</words></direction-type></direction>\n`;
       const f = inThird ? thirdPositionFingering(n) : null;
-      if (f) notations.push(`<technical><fingering>${f.finger}</fingering><string>${{ E: 1, A: 2, D: 3, G: 4 }[f.string]}</string></technical>`);
+      const tech = (n.bow && !n.isRest ? `<${n.bow}-bow/>` : '') + (f ? `<fingering>${f.finger}</fingering><string>${{ E: 1, A: 2, D: 3, G: 4 }[f.string]}</string>` : '');
+      if (tech) notations.push(`<technical>${tech}</technical>`);
       const notXml = notations.length ? `<notations>${notations.join('')}</notations>` : '';
       const tail = `<duration>${dur}</duration><voice>1</voice><type>${DUR_TO_TYPE[n.vexDuration] || 'quarter'}</type>${n.dotted ? '<dot/>' : ''}${notXml}`;
       if (n.isRest) xml += `      <note><rest/>${tail}</note>\n`;
@@ -1299,16 +1326,25 @@ function renderScore(wrap, host, o) {
     const fing = b.notes.filter(n => n.position === 3).length;
     return 40 + b.notes.length * 30 + accs * 9 + b.notes.filter(n => n.dotted).length * 6 + fing * 2;
   };
-  const lines = [];
+  let lines = [];
   let line = [], used = 0;
-  bars.forEach((b, i) => {
+  // Keep the source's line breaks (a scanned or imported sheet) unless the lines would be too
+  // crowded to read on this screen.
+  if (o.lineStarts && o.lineStarts.length && bars.length) {
+    const starts = new Set(o.lineStarts);
+    bars.forEach((b, i) => { if (i && starts.has(i)) { lines.push(line); line = []; } line.push(i); });
+    lines.push(line);
+    const crowded = lines.some((l, li) => l.reduce((t, bi, j) => t + minW(bars[bi]) + (j === 0 ? header + (bi === 0 ? 30 : 0) : 0), 0) > (LW - PAD_L - 10) * 1.3);
+    if (!crowded) line = null; else { lines = []; line = []; }
+  }
+  if (line) bars.forEach((b, i) => {
     const w = minW(b) + (line.length ? 0 : header + (i === 0 ? 30 : 0));
     if (line.length && (used + w > LW - PAD_L - 10 || line.length >= 4)) {
       lines.push(line); line = []; used = minW(b) + header;
     } else used += w;
     line.push(i);
   });
-  if (line.length || !bars.length) lines.push(line);
+  if (line && (line.length || !bars.length)) lines.push(line);
 
   const H = lines.length * SYS_H + 10;
   host.innerHTML = '';
@@ -1366,6 +1402,7 @@ function renderScore(wrap, host, o) {
           }
           if (settings.showNames) vn.addModifier(new VF.Annotation(pretty(n.step + ({ 1: '#', '-1': 'b' }[n.alter] || ''))).setFont('Arial', 10).setVerticalJustification(bottom), 0);
           if (n.staccato) { try { vn.addModifier(new VF.Articulation('a.').setPosition(VF.Modifier.Position.BELOW), 0); } catch (e) { /* cosmetic */ } }
+          if (n.bow) { try { vn.addModifier(new VF.Articulation(n.bow === 'up' ? 'a|' : 'am').setPosition(VF.Modifier.Position.ABOVE), 0); } catch (e) { /* cosmetic */ } }
         }
         if (n.dotted) VF.Dot.buildAndAttach([vn], { all: true });
         const color = o.states && NOTE_COLORS[o.states[gi]];
@@ -1460,6 +1497,7 @@ function newSection() {
   const e = D.to < bars.length ? bars[D.to].start : p.notes.length;
   D.notes = p.notes.slice(s, e);
   D.measureLengths = bars.slice(D.from - 1, D.to).map(b => b.notes.length);
+  D.lineStarts = (p.lineStarts || []).map(i => i - (D.from - 1)).filter(i => i > 0 && i < D.measureLengths.length);
   D.slurs = (p.slurs || []).filter(x => x.start >= s && x.stop < e).map(x => ({ start: x.start - s, stop: x.stop - s }));
   D.finished = null;
   resetRun();
@@ -1726,7 +1764,7 @@ function drawScore() {
   const host = wrap.querySelector('.host');
   const showCursor = D.running || !D.finished ? (D.running === 'tempo' || D.running === 'demo' ? D.cursor : D.i) : null;
   try {
-    D.layout = renderScore(wrap, host, { notes: D.notes, piece: D.piece, measureLengths: D.measureLengths, slurs: D.slurs,
+    D.layout = renderScore(wrap, host, { notes: D.notes, piece: D.piece, measureLengths: D.measureLengths, slurs: D.slurs, lineStarts: D.lineStarts,
       states: D.states, firstBar: D.from, cursor: showCursor != null && showCursor >= 0 ? showCursor : null, finalBar: D.to === D.nBars });
   } catch (e) {
     console.error(e);
@@ -2697,8 +2735,2244 @@ function settingsView() {
 function updateRefChip() { document.getElementById('chip-ref').textContent = `A4 = ${settings.a4} Hz`; }
 
 /* =========================================================================
+   Scan: optical music recognition with classic image processing (no model)
+   Input is a grey image of printed, single-line treble music. Steps: straighten,
+   scale so staff lines sit OMR_D px apart, threshold, find staves, remove the
+   lines, then find noteheads, stems, beams, dots, accidentals, rests and bar lines.
+   ========================================================================= */
+const OMR_D = 20; // staff line distance after scaling; every size below is a multiple of it
+
+const OMR = {
+  /** RGBA pixels to grey (0 = black, 255 = white). */
+  grey(rgba, w, h) {
+    const g = new Uint8Array(w * h);
+    for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+    return { w, h, g };
+  },
+
+  /** Perspective warp: corners [tl, tr, br, bl] of the source become the edges of a w×h image. */
+  warp(src, corners, w, h) {
+    const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = corners;
+    const dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3;
+    const dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3;
+    let a, b, c, d, e, f, g = 0, hh = 0;
+    if (Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) {
+      a = x1 - x0; b = x2 - x1; c = x0; d = y1 - y0; e = y2 - y1; f = y0;
+    } else {
+      const den = dx1 * dy2 - dx2 * dy1;
+      g = (dx3 * dy2 - dx2 * dy3) / den; hh = (dx1 * dy3 - dx3 * dy1) / den;
+      a = x1 - x0 + g * x1; b = x3 - x0 + hh * x3; c = x0;
+      d = y1 - y0 + g * y1; e = y3 - y0 + hh * y3; f = y0;
+    }
+    const out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const v = (y + 0.5) / h;
+      for (let x = 0; x < w; x++) {
+        const u = (x + 0.5) / w, z = g * u + hh * v + 1;
+        out[y * w + x] = OMR.sample(src, (a * u + b * v + c) / z - 0.5, (d * u + e * v + f) / z - 0.5);
+      }
+    }
+    return { w, h, g: out };
+  },
+
+  sample(src, x, y) {
+    const { w, h, g } = src;
+    if (x < 0) x = 0; if (y < 0) y = 0; if (x > w - 1) x = w - 1; if (y > h - 1) y = h - 1;
+    const xi = Math.min(w - 2, x | 0), yi = Math.min(h - 2, y | 0), fx = x - xi, fy = y - yi, i = yi * w + xi;
+    if (w < 2 || h < 2) return g[0];
+    return (g[i] * (1 - fx) + g[i + 1] * fx) * (1 - fy) + (g[i + w] * (1 - fx) + g[i + w + 1] * fx) * fy;
+  },
+
+  scale(src, s) {
+    const w = Math.max(2, Math.round(src.w * s)), h = Math.max(2, Math.round(src.h * s)), out = new Uint8Array(w * h);
+    // Shrinking a close-up a lot: average each block, or sampling single pixels picks up noise.
+    if (s < 0.6) {
+      const k = 1 / s, sw = src.w, g = src.g;
+      for (let y = 0; y < h; y++) {
+        const y0 = Math.floor(y * k), y1 = Math.min(src.h, Math.max(y0 + 1, Math.floor((y + 1) * k)));
+        for (let x = 0; x < w; x++) {
+          const x0 = Math.floor(x * k), x1 = Math.min(sw, Math.max(x0 + 1, Math.floor((x + 1) * k)));
+          let t = 0;
+          for (let yy = y0; yy < y1; yy++) for (let xx = x0, i = yy * sw + x0; xx < x1; xx++, i++) t += g[i];
+          out[y * w + x] = t / ((y1 - y0) * (x1 - x0));
+        }
+      }
+      return { w, h, g: out };
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = OMR.sample(src, (x + 0.5) / s - 0.5, (y + 0.5) / s - 0.5);
+    return { w, h, g: out };
+  },
+
+  /** Ink is anything clearly darker than the paper around it. The paper's brightness comes from
+   *  a local maximum, so shadows don't matter and thin grey strokes next to big black beams survive
+   *  (a local mean would be pulled down by the beam). 1 = ink. */
+  binarize(img, win, ink = 0.72) {
+    const { w, h, g } = img, blk = Math.max(2, Math.round(win / 8));
+    const sw = Math.ceil(w / blk), sh = Math.ceil(h / blk), small = new Float32Array(sw * sh);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = ((y / blk) | 0) * sw + ((x / blk) | 0);
+      if (g[y * w + x] > small[i]) small[i] = g[y * w + x];
+    }
+    const r = Math.max(1, Math.ceil(win / 2 / blk));
+    const pass = (src, horiz, op) => {
+      const out = new Float32Array(sw * sh);
+      for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+        let m = op === 'max' ? 0 : 0, n = 0;
+        for (let k = -r; k <= r; k++) {
+          const xx = horiz ? x + k : x, yy = horiz ? y : y + k;
+          if (xx < 0 || yy < 0 || xx >= sw || yy >= sh) continue;
+          const v = src[yy * sw + xx];
+          if (op === 'max') { if (v > m) m = v; } else { m += v; n++; }
+        }
+        out[y * sw + x] = op === 'max' ? m : m / n;
+      }
+      return out;
+    };
+    const bg = pass(pass(pass(pass(small, true, 'max'), false, 'max'), true, 'mean'), false, 'mean');
+    const b = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const fy = Math.min(sh - 1, Math.max(0, (y + 0.5) / blk - 0.5)), y0 = Math.min(sh - 2, fy | 0), ty = fy - y0;
+      for (let x = 0; x < w; x++) {
+        const fx = Math.min(sw - 1, Math.max(0, (x + 0.5) / blk - 0.5)), x0 = Math.min(sw - 2, fx | 0), tx = fx - x0;
+        let paper;
+        if (sw < 2 || sh < 2) paper = bg[0];
+        else { const i = y0 * sw + x0; paper = (bg[i] * (1 - tx) + bg[i + 1] * tx) * (1 - ty) + (bg[i + sw] * (1 - tx) + bg[i + sw + 1] * tx) * ty; }
+        b[y * w + x] = g[y * w + x] < paper * ink ? 1 : 0;
+      }
+    }
+    return b;
+  },
+
+  /** Staff line thickness and distance from vertical run lengths: the most common ink run and gap. */
+  runStats(b, w, h) {
+    const blk = new Uint32Array(64), wht = new Uint32Array(256), step = Math.max(1, (w / 500) | 0);
+    for (let x = 0; x < w; x += step) {
+      let y = 0;
+      while (y < h && !b[y * w + x]) y++;
+      while (y < h) {
+        let k = y; while (k < h && b[k * w + x]) k++;
+        blk[Math.min(63, k - y)]++;
+        let m = k; while (m < h && !b[m * w + x]) m++;
+        if (m < h) wht[Math.min(255, m - k)]++;
+        y = m;
+      }
+    }
+    const mode = (hist, lo, hi) => {
+      let best = lo, bv = -1;
+      for (let i = lo; i <= hi; i++) { const v = (hist[i - 1] || 0) + 2 * hist[i] + (hist[i + 1] || 0); if (v > bv) { bv = v; best = i; } }
+      return { at: best, count: bv };
+    };
+    const t = mode(blk, 1, 40).at;
+    const s = mode(wht, Math.max(2, t + 1), 200);
+    return { thick: t, space: s.at, d: t + s.at, votes: s.count };
+  },
+
+  /**
+   * Finds the music in a picture and how to straighten it. Staff lines give the page's horizontal
+   * direction and where those lines meet (a vanishing point, at infinity when there is no
+   * perspective); stems and bar lines give the vertical one. Sending both points to infinity makes
+   * lines horizontal and stems vertical; the box around the staves, with room for notes above and
+   * below, becomes the four corners for OMR.warp. Returns { corners, w, h, angle, staves } or null.
+   */
+  rectify(img0, opts = {}) {
+    const k = Math.min(1, (opts.maxSide || 1400) / Math.max(img0.w, img0.h));
+    const img = k < 1 ? OMR.scale(img0, k) : img0;
+    const { w, h } = img;
+    const est = OMR.runStats(OMR.binarize(img, Math.max(15, (Math.min(w, h) / 25) | 1)), w, h);
+    if (est.votes < 40 || est.d < 5) return null;
+    const d = est.d;
+    const b = OMR.binarize(img, Math.max(15, Math.round(d * 3) | 1));
+    // Thin ink: short vertical runs. Staff lines are thin; stems, heads and beams are not.
+    const thin = new Uint8Array(w * h), lim = Math.max(2, Math.round(d * 0.35));
+    for (let x = 0; x < w; x++) for (let y = 0; y < h;) {
+      if (!b[y * w + x]) { y++; continue; }
+      let z = y; while (z < h && b[z * w + x]) z++;
+      if (z - y <= lim) for (let q = y; q < z; q++) thin[q * w + x] = 1;
+      y = z;
+    }
+    let n = 0; for (let i = 0; i < w * h; i++) n += thin[i];
+    if (n < w) return null;
+    const stride = Math.max(1, Math.ceil(n / 60000)), PX = [], PY = [];
+    for (let i = 0, c = 0; i < w * h; i++) if (thin[i] && c++ % stride === 0) { PX.push((i % w) - w / 2); PY.push(((i / w) | 0) - h / 2); }
+    const diag = Math.ceil(Math.hypot(w, h)) + 4;
+    // How sharply the thin ink piles up into rows when projected at angle t (radians).
+    const sharp = (t, sel) => {
+      const sn = Math.sin(t), cs = Math.cos(t), bins = new Float32Array(diag);
+      for (let i = 0; i < PX.length; i++) {
+        if (sel && !sel(i)) continue;
+        const v = -PX[i] * sn + PY[i] * cs + diag / 2;
+        bins[v | 0]++;
+      }
+      let s = 0; for (const c of bins) s += c * c;
+      return s;
+    };
+    const search = (lo, hi, step, sel) => { let bt = 0, bs = -1; for (let a = lo; a <= hi + 1e-9; a += step) { const s = sharp(a * Math.PI / 180, sel); if (s > bs) { bs = s; bt = a; } } return bt; };
+    let deg = search(-40, 40, 1);
+    deg = search(deg - 1, deg + 1, 0.1);
+    const th = deg * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th);
+    // Rotated coordinates: u along the lines, v across them, both centred on the picture.
+    const toXY = (u, v) => [u * cs - v * sn + w / 2, u * sn + v * cs + h / 2];
+    const at = (m, u, v) => { const [x, y] = toXY(u, v), xi = Math.round(x), yi = Math.round(y); return xi >= 0 && yi >= 0 && xi < w && yi < h && m[yi * w + xi]; };
+    const PU = PX.map((x, i) => x * cs + PY[i] * sn);
+    const us = PU.slice().sort((p, q) => p - q), uLo = us[(us.length * 0.03) | 0], uHi = us[(us.length * 0.97) | 0];
+
+    // Staves, found in narrow bands across the lines: with perspective, lines change angle across
+    // the page, so a wide band would blur them together.
+    const staves = [];
+    const bandW = Math.max(d * 6, (uHi - uLo) * 0.12);
+    for (const f of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+      const u0 = uLo + (uHi - uLo) * f, sel = i => Math.abs(PU[i] - u0) < bandW / 2;
+      const local = search(deg - 4, deg + 4, 0.25, sel) * Math.PI / 180;
+      const lsn = Math.sin(local), lcs = Math.cos(local), prof = new Float32Array(diag);
+      for (let i = 0; i < PX.length; i++) if (sel(i)) { const v = -PX[i] * lsn + PY[i] * lcs + diag / 2; prof[v | 0]++; }
+      let max = 0; for (const c of prof) max = Math.max(max, c);
+      if (!max) continue;
+      const peaks = [];
+      for (let i = 1; i < diag - 1;) {
+        if (prof[i] < max * 0.3) { i++; continue; }
+        let j = i, s = 0, m = 0; while (j < diag && prof[j] >= max * 0.3) { s += prof[j]; m += prof[j] * j; j++; }
+        peaks.push({ v: m / s - diag / 2, s }); i = j;
+      }
+      const cands = [];
+      for (let i = 0; i + 4 < peaks.length; i++) {
+        const L = peaks.slice(i, i + 5), gaps = L.slice(1).map((p, q) => p.v - L[q].v);
+        const gmin = Math.min(...gaps), gmax = Math.max(...gaps);
+        if (gmin > d * 0.65 && gmax < d * 1.4 && gmax / gmin < 1.3) cands.push({ i, L, s: L.reduce((t, p) => t + p.s, 0) });
+      }
+      const taken = new Set();
+      for (const c of cands.sort((p, q) => q.s - p.s)) {
+        if ([0, 1, 2, 3, 4].some(q => taken.has(c.i + q))) continue;
+        for (let q = 0; q < 5; q++) taken.add(c.i + q);
+        // A line at v' in the band's own rotation lies at this v where it crosses u0.
+        const dl = local - th, vs = c.L.map(p => p.v / Math.cos(dl) + u0 * Math.tan(dl));
+        const mid = (vs[0] + vs[4]) / 2;
+        if (staves.some(st => Math.abs(st.mid0 - mid - (st.slope0 * (st.u0 - u0))) < d * 3)) continue; // already found in another band
+        staves.push({ u0, vs, slope0: Math.tan(local - th), mid0: mid, sp: (vs[4] - vs[0]) / 4 });
+      }
+    }
+    if (!staves.length) return null;
+
+    // Follow each staff both ways as one unit of five lines, letting each line drift a little.
+    const thinAt = (u, v) => at(thin, u, v) || at(thin, u, v - 1) || at(thin, u, v + 1);
+    const du = Math.max(2, d * 0.5);
+    for (const st of staves) {
+      st.pts = [[], [], [], [], []]; st.uMin = st.u0; st.uMax = st.u0;
+      for (const dir of [-1, 1]) {
+        let u = st.u0, vs = st.vs.slice(), sl = st.slope0, miss = 0;
+        while (true) {
+          u += dir * du;
+          const [x, y] = toXY(u, (vs[0] + vs[4]) / 2);
+          if (x < -d || y < -d || x > w + d || y > h + d) break;
+          const pred = vs.map(v => v + sl * dir * du);
+          let bo = 0, bsc = -1;
+          for (let o = -d * 0.4; o <= d * 0.4; o += 0.5) {
+            let sc = 0; for (const v of pred) if (thinAt(u, v + o)) sc++;
+            if (sc > bsc || (sc === bsc && Math.abs(o) < Math.abs(bo))) { bsc = sc; bo = o; }
+          }
+          if (bsc >= 3) {
+            const next = pred.map((v, i) => {
+              let s = 0, c = 0;
+              for (let dv = -2; dv <= 2; dv += 0.5) if (at(thin, u, v + bo + dv)) { s += v + bo + dv; c++; }
+              if (c) st.pts[i].push(toXY(u, s / c));
+              return c ? s / c : v + bo;
+            });
+            const shift = next.reduce((t, v, i) => t + v - vs[i], 0) / 5 / (dir * du);
+            sl = sl * 0.7 + shift * 0.3;
+            // Keep the spacing even: one line can be pulled off by a beam or a ledger line.
+            const mid = (next[0] + next[4]) / 2, sp = Math.max(d * 0.6, Math.min(d * 1.4, (next[4] - next[0]) / 4));
+            vs = next.map((v, i) => 0.5 * v + 0.5 * (mid + (i - 2) * sp));
+            miss = 0;
+            if (dir < 0) st.uMin = u; else st.uMax = u;
+          } else {
+            vs = pred;
+            if (++miss * du > d * 2.5) break;
+          }
+        }
+      }
+    }
+    const good = staves.filter(st => st.uMax - st.uMin > d * 8 && st.pts.every(p => p.length >= 4));
+    if (!good.length) return null;
+
+    // Work in coordinates centred on the original picture and scaled to about ±1.
+    const S = Math.max(img0.w, img0.h) / 2, cx0 = img0.w / 2, cy0 = img0.h / 2;
+    const norm = ([x, y]) => [(x / k - cx0) / S, (y / k - cy0) / S];
+    const fitLine = pts => { // total least squares: a x + b y + c = 0 with a² + b² = 1
+      const P = pts.map(norm), m = P.length;
+      let mx = 0, my = 0; for (const [x, y] of P) { mx += x; my += y; } mx /= m; my /= m;
+      let sxx = 0, syy = 0, sxy = 0; for (const [x, y] of P) { sxx += (x - mx) ** 2; syy += (y - my) ** 2; sxy += (x - mx) * (y - my); }
+      const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy), a = -Math.sin(ang), bb = Math.cos(ang);
+      return { l: [a, bb, -(a * mx + bb * my)], n: m };
+    };
+    const meet = lines => { // least-squares common point of lines (homogeneous; at infinity when parallel)
+      const M = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+      for (const { l, n: wt } of lines) for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) M[r * 3 + c] += wt * l[r] * l[c];
+      return OMR.smallestEigen3(M);
+    };
+    const hLines = good.flatMap(st => st.pts.map(fitLine));
+    const V1 = meet(hLines);
+
+    // Stems and bar lines: long ink runs across each staff. With perspective they lean, so
+    // each column is searched at a few slants.
+    const vLines = [], slants = [-0.27, -0.2, -0.13, -0.07, 0, 0.07, 0.13, 0.2, 0.27];
+    for (const st of good) {
+      const top = u => st.vs[0] + (u - st.u0) * st.slope0, bot = u => st.vs[4] + (u - st.u0) * st.slope0;
+      let prev = -1e9;
+      for (let u = st.uMin; u <= st.uMax; u++) {
+        if (u - prev < d * 0.6) continue;
+        const va = top(u) - d * 3.5, vb = bot(u) + d * 3.5, vm = (va + vb) / 2;
+        let best = 0, end = 0, bk = 0;
+        for (const kk of slants) {
+          let cur = 0;
+          for (let v = va; v <= vb; v++) { if (at(b, u + (v - vm) * kk, v)) { if (++cur > best) { best = cur; end = v; bk = kk; } } else cur = 0; }
+        }
+        if (best < d * 2.5) continue;
+        // Centre of the stroke on each row of the middle of its run.
+        const v0 = end - best + 1, pts = [];
+        for (let v = v0 + best * 0.2; v <= end - best * 0.2; v += 1) {
+          const uc = u + (v - vm) * bk;
+          let s2 = 0, c = 0;
+          for (let du2 = -d * 0.4; du2 <= d * 0.4; du2 += 0.5) if (at(b, uc + du2, v)) { s2 += du2; c++; }
+          if (c && c <= d * 0.8) pts.push(toXY(uc + s2 / c, v));
+        }
+        if (pts.length < d * 1.5) continue;
+        const fl = fitLine(pts);
+        const dirx = fl.l[1], diry = -fl.l[0], along = Math.abs(dirx * cs + diry * sn);
+        if (along > Math.sin(18 * Math.PI / 180)) continue;
+        vLines.push(fl); prev = u;
+      }
+    }
+    let V2;
+    if (vLines.length >= 6) V2 = meet(vLines);
+    else { // too few: assume no vertical perspective, square to the lines in the middle
+      const lv = hLines[0].l;
+      V2 = [lv[0], lv[1], 0];
+    }
+    const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+    let L = cross(V1, V2);
+    if (Math.abs(L[2]) < 1e-9) return null;
+    L = L.map(v => v / L[2]);
+    const Hp = [1, 0, 0, 0, 1, 0, L[0], L[1], 1];
+    const app = (H, p) => [H[0] * p[0] + H[1] * p[1] + H[2] * p[2], H[3] * p[0] + H[4] * p[1] + H[5] * p[2], H[6] * p[0] + H[7] * p[1] + H[8] * p[2]];
+    let d1 = app(Hp, V1).slice(0, 2), d2 = app(Hp, V2).slice(0, 2);
+    if (d1[0] * cs + d1[1] * sn < 0) d1 = d1.map(v => -v);
+    if (-d2[0] * sn + d2[1] * cs < 0) d2 = d2.map(v => -v);
+    const det = d1[0] * d2[1] - d2[0] * d1[1];
+    if (Math.abs(det) < 1e-9) return null;
+    const A = [d2[1] / det, -d2[0] / det, 0, -d1[1] / det, d1[0] / det, 0, 0, 0, 1];
+    const T = [1 / S, 0, -cx0 / S, 0, 1 / S, -cy0 / S, 0, 0, 1];
+    let H = OMR.mul3(A, OMR.mul3(Hp, T));
+    const fwd = (x, y) => { const q = app(H, [x, y, 1]); return [q[0] / q[2], q[1] / q[2]]; };
+    // Scale each axis so that near the music one target unit is one picture pixel.
+    const allPts = good.flatMap(st => st.pts.flat()).map(([x, y]) => [x / k, y / k]);
+    const c0 = allPts.reduce((a, p) => [a[0] + p[0] / allPts.length, a[1] + p[1] / allPts.length], [0, 0]);
+    const p0 = fwd(...c0), px = fwd(c0[0] + 1, c0[1]), py = fwd(c0[0], c0[1] + 1);
+    const rx = Math.hypot(px[0] - p0[0], py[0] - p0[0]), ry = Math.hypot(px[1] - p0[1], py[1] - p0[1]);
+    if (!(rx > 0 && ry > 0)) return null;
+    H = OMR.mul3([1 / rx, 0, 0, 0, 1 / ry, 0, 0, 0, 1], H);
+    // The box: staff extents, plus room for ledger lines, marks and the clef.
+    const tops = [], bots = [], xs = [];
+    for (const st of good) {
+      for (const [x, y] of st.pts[0]) { const q = fwd(x / k, y / k); tops.push(q[1]); xs.push(q[0]); }
+      for (const [x, y] of st.pts[4]) { const q = fwd(x / k, y / k); bots.push(q[1]); xs.push(q[0]); }
+    }
+    const sp = good.reduce((t, st) => t + st.sp, 0) / good.length / k;
+    const box = [Math.min(...xs), Math.min(...tops), Math.max(...xs), Math.max(...bots)];
+    const inv = OMR.inv3(H);
+    const back = (X, Y) => { const q = app(inv, [X, Y, 1]); return [q[0] / q[2], q[1] / q[2]]; };
+    // Each margin shrinks on its own where it would leave the picture (a close-up with lines
+    // running off its edges, or a picture cut tight above the staff).
+    const margin = [sp * 1.5, sp * 5, sp * 1.5, sp * 5], t = [1, 1, 1, 1];
+    const make = () => {
+      const X0 = box[0] - margin[0] * t[0], Y0 = box[1] - margin[1] * t[1], X1 = box[2] + margin[2] * t[2], Y1 = box[3] + margin[3] * t[3];
+      return [back(X0, Y0), back(X1, Y0), back(X1, Y1), back(X0, Y1)];
+    };
+    // Corner i is bounded by sides [x side, y side]: 0 left, 1 top, 2 right, 3 bottom.
+    const sidesOf = [[0, 1], [2, 1], [2, 3], [0, 3]];
+    let corners = make();
+    for (let it = 0; it < 200; it++) {
+      let moved = false;
+      corners.forEach(([x, y], i) => {
+        const [sx, sy] = sidesOf[i];
+        if ((x < -1 || x > img0.w + 1) && t[sx] > 0) { t[sx] = Math.max(0, t[sx] - 0.02); moved = true; }
+        if ((y < -1 || y > img0.h + 1) && t[sy] > 0) { t[sy] = Math.max(0, t[sy] - 0.02); moved = true; }
+      });
+      if (!moved) break;
+      corners = make();
+    }
+    const len = (p, q) => Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const W = Math.round((len(corners[0], corners[1]) + len(corners[3], corners[2])) / 2);
+    const Hh = Math.round((len(corners[0], corners[3]) + len(corners[1], corners[2])) / 2);
+    if (!(W > 20 && Hh > 20 && W < 4 * Math.max(img0.w, img0.h) && Hh < 4 * Math.max(img0.w, img0.h))) return null;
+    return { corners, w: W, h: Hh, angle: deg, staves: good.length, verticals: vLines.length };
+  },
+
+  mul3(A, B) {
+    const C = new Array(9).fill(0);
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) for (let i = 0; i < 3; i++) C[r * 3 + c] += A[r * 3 + i] * B[i * 3 + c];
+    return C;
+  },
+  inv3(m) {
+    const [a, b, c, d, e, f, g, h, i] = m, A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;
+    return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+  },
+  /** Unit eigenvector of the smallest eigenvalue of a symmetric 3×3 matrix (Jacobi rotations). */
+  smallestEigen3(M) {
+    const a = M.slice(), V = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    for (let sweep = 0; sweep < 30; sweep++) {
+      for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
+        const apq = a[p * 3 + q];
+        if (Math.abs(apq) < 1e-15) continue;
+        const app_ = a[p * 3 + p], aqq = a[q * 3 + q], phi = 0.5 * Math.atan2(2 * apq, aqq - app_), c = Math.cos(phi), s = Math.sin(phi);
+        for (let k = 0; k < 3; k++) { const akp = a[k * 3 + p], akq = a[k * 3 + q]; a[k * 3 + p] = c * akp - s * akq; a[k * 3 + q] = s * akp + c * akq; }
+        for (let k = 0; k < 3; k++) { const apk = a[p * 3 + k], aqk = a[q * 3 + k]; a[p * 3 + k] = c * apk - s * aqk; a[q * 3 + k] = s * apk + c * aqk; }
+        for (let k = 0; k < 3; k++) { const vkp = V[k * 3 + p], vkq = V[k * 3 + q]; V[k * 3 + p] = c * vkp - s * vkq; V[k * 3 + q] = s * vkp + c * vkq; }
+      }
+    }
+    let m = 0; for (let i = 1; i < 3; i++) if (a[i * 4] < a[m * 4]) m = i;
+    return [V[m], V[3 + m], V[6 + m]];
+  },
+
+  /** Quick check for the live camera view: how far apart are the staff lines, in camera pixels? */
+  quickSpacing(img) {
+    const b = OMR.binarize(img, Math.max(15, (Math.min(img.w, img.h) / 20) | 1));
+    return OMR.runStats(b, img.w, img.h);
+  },
+
+  inkPoints(b, w, h, step) {
+    const xs = [], ys = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x += step) if (b[y * w + x]) { xs.push(x); ys.push(y); }
+    return { xs, ys };
+  },
+
+  /** Row profile of ink after shearing by slope tan. Index is y - x·tan + pad. */
+  profile(pts, h, w, tan) {
+    const pad = Math.ceil(Math.abs(tan) * w) + 1, p = new Float32Array(h + 2 * pad);
+    for (let i = 0; i < pts.xs.length; i++) {
+      const y = Math.round(pts.ys[i] - pts.xs[i] * tan) + pad;
+      p[y]++;
+    }
+    return { p, pad };
+  },
+
+  /** The slope that makes staff lines horizontal gives the sharpest row profile. */
+  deskew(b, w, h, x0, x1) {
+    const sub = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = x0; x < x1; x++) sub[y * w + x] = b[y * w + x];
+    const pts = OMR.inkPoints(sub, w, h, 2);
+    const score = tan => { const { p } = OMR.profile(pts, h, w, tan); let s = 0; for (const v of p) s += v * v; return s; };
+    let best = 0, bs = -1;
+    for (let a = -6; a <= 6.001; a += 0.2) { const t = Math.tan(a * Math.PI / 180), s = score(t); if (s > bs) { bs = s; best = a; } }
+    let fine = best;
+    for (let a = best - 0.2; a <= best + 0.2001; a += 0.04) { const t = Math.tan(a * Math.PI / 180), s = score(t); if (s > bs) { bs = s; fine = a; } }
+    return Math.tan(fine * Math.PI / 180);
+  },
+
+  /** Staves: five evenly spaced peaks in the row profile of the middle of the image. */
+  findStaves(b, w, h, tan) {
+    const x0 = (w * 0.3) | 0, x1 = (w * 0.7) | 0;
+    // Only thin ink counts: long beams lying between two staff lines would merge them into one band.
+    const sub = new Uint8Array(w * h), lim = Math.round(OMR_D * 0.4);
+    for (let x = x0; x < x1; x++) {
+      for (let y = 0; y < h;) {
+        if (!b[y * w + x]) { y++; continue; }
+        let z = y; while (z < h && b[z * w + x]) z++;
+        if (z - y <= lim) for (let k = y; k < z; k++) sub[k * w + x] = 1;
+        y = z;
+      }
+    }
+    const pts = OMR.inkPoints(sub, w, h, 1);
+    const { p, pad } = OMR.profile(pts, h, w, tan);
+    let max = 0; for (const v of p) max = Math.max(max, v);
+    const thr = Math.max(max * 0.3, (x1 - x0) * 0.2), lines = [], strength = [];
+    for (let i = 0; i < p.length; i++) {
+      if (p[i] < thr) continue;
+      let j = i, s = 0, m = 0;
+      while (j < p.length && p[j] >= thr) { s += p[j]; m += p[j] * j; j++; }
+      lines.push(m / s - pad); strength.push(s);
+      i = j;
+    }
+    // Ledger lines are evenly spaced with the staff too. In a close-up they can be long enough to
+    // count, so of overlapping five-line sets the strongest wins: staff lines cross the whole width.
+    const cands = [];
+    for (let i = 0; i + 4 < lines.length; i++) {
+      const L = lines.slice(i, i + 5), gaps = L.slice(1).map((v, k) => v - L[k]);
+      const gmin = Math.min(...gaps), gmax = Math.max(...gaps);
+      if (gmin > OMR_D * 0.7 && gmax < OMR_D * 1.35 && gmax / gmin < 1.3) cands.push({ i, L, s: strength.slice(i, i + 5).reduce((a, b) => a + b, 0) });
+    }
+    const taken = new Set(), staves = [];
+    for (const c of cands.sort((a, b) => b.s - a.s)) {
+      if ([0, 1, 2, 3, 4].some(k => taken.has(c.i + k))) continue;
+      for (let k = 0; k < 5; k++) taken.add(c.i + k);
+      staves.push({ lines0: c.L, sp: (c.L[4] - c.L[0]) / 4 });
+    }
+    return staves.sort((a, b) => a.lines0[0] - b.lines0[0]);
+  },
+
+  /** Follows each staff left and right in strips, so a slightly bent page still lines up. */
+  trackStaff(b, w, h, tan, st) {
+    const SW = OMR_D * 4, n = Math.max(1, Math.ceil(w / SW)), offs = new Float32Array(n), ok = new Uint8Array(n);
+    const lineAt = (i, x, off) => st.lines0[i] + x * tan + off;
+    const stripScore = (k, off) => {
+      let s = 0;
+      const xa = k * SW, xb = Math.min(w, xa + SW);
+      for (let x = xa; x < xb; x += 2) for (let i = 0; i < 5; i++) {
+        const y = Math.round(lineAt(i, x, off));
+        if (y >= 1 && y < h - 1 && (b[y * w + x] || b[(y - 1) * w + x] || b[(y + 1) * w + x])) s++;
+      }
+      return s / (((Math.min(w, (k + 1) * SW) - k * SW) / 2) * 5);
+    };
+    const best = (k, around, range) => {
+      let bo = around, bs = -1;
+      for (let o = around - range; o <= around + range; o += 1) { const s = stripScore(k, o); if (s > bs) { bs = s; bo = o; } }
+      return { o: bo, s: bs };
+    };
+    const mid = Math.floor(n / 2);
+    const m = best(mid, 0, Math.round(OMR_D * 0.4));
+    offs[mid] = m.o; ok[mid] = m.s > 0.5 ? 1 : 0;
+    for (const dir of [-1, 1]) {
+      let prev = m.o;
+      for (let k = mid + dir; k >= 0 && k < n; k += dir) {
+        const r = best(k, prev, Math.round(OMR_D * 0.25));
+        if (r.s > 0.5) { offs[k] = r.o; ok[k] = 1; prev = r.o; } else offs[k] = prev;
+      }
+    }
+    st.SW = SW; st.offs = offs; st.tan = tan;
+    // Where the staff starts and ends: the outermost strips where the lines are clearly there.
+    let first = -1, last = -1;
+    for (let k = 0; k < n; k++) if (ok[k]) { if (first < 0) first = k; last = k; }
+    if (first < 0) { first = 0; last = n - 1; }
+    st.left = first * SW; st.right = Math.min(w - 1, (last + 1) * SW - 1);
+    // Refine the ends column by column.
+    const hits = x => { let c = 0; for (let i = 0; i < 5; i++) { const y = Math.round(OMR.lineY(st, i, x)); if (y > 0 && y < h - 1 && (b[y * w + x] || b[(y - 1) * w + x] || b[(y + 1) * w + x])) c++; } return c; };
+    while (st.left > 0 && hits(st.left - 1) >= 4) st.left--;
+    while (st.left < st.right && hits(st.left) < 4) st.left++;
+    while (st.right < w - 1 && hits(st.right + 1) >= 4) st.right++;
+    while (st.right > st.left && hits(st.right) < 4) st.right--;
+  },
+
+  offAt(st, x) {
+    const f = x / st.SW - 0.5, k = Math.floor(f), n = st.offs.length;
+    if (k < 0) return st.offs[0];
+    if (k >= n - 1) return st.offs[n - 1];
+    return st.offs[k] + (st.offs[k + 1] - st.offs[k]) * (f - k);
+  },
+  /** y of staff line i (0 = top) at column x; i may be fractional or outside 0..4 for ledger lines. */
+  lineY(st, i, x) { return st.lines0[0] + i * st.sp + x * st.tan + OMR.offAt(st, x); },
+
+  /** Removes staff and ledger lines where nothing crosses them, leaving the symbols. */
+  removeLines(b, w, h, staves, thick) {
+    const s = b.slice(), maxRun = thick + Math.max(1, Math.round(thick * 0.35));
+    const thin = (x, y, lim) => {
+      if (!b[y * w + x]) return null;
+      let a = y, z = y;
+      while (a > 0 && b[(a - 1) * w + x]) a--;
+      while (z < h - 1 && b[(z + 1) * w + x]) z++;
+      return z - a + 1 <= lim ? [a, z] : null;
+    };
+    // Ledger lines are short and drawn by hand-placed segments, so they may sit a pixel off and print thicker.
+    const ledgerRun = Math.round(thick * 1.6) + 1;
+    // Look only right around the line, nearest first, so ink just above or below it (a dot) stays.
+    const near = Math.ceil(thick / 2) + 1, order = [0];
+    for (let k = 1; k <= near; k++) order.push(-k, k);
+    const clearAt = (x, yc, lim = maxRun) => {
+      for (const dy of order) {
+        const y = yc + dy;
+        if (y < 0 || y >= h || !b[y * w + x]) continue;
+        const r = thin(x, y, lim);
+        if (r && (r[0] + r[1]) / 2 >= yc - near && (r[0] + r[1]) / 2 <= yc + near) for (let k = r[0]; k <= r[1]; k++) s[k * w + x] = 0;
+        return;
+      }
+    };
+    for (const st of staves) {
+      for (let x = Math.max(0, st.left - 2); x <= Math.min(w - 1, st.right + 2); x++)
+        for (let i = 0; i < 5; i++) clearAt(x, Math.round(OMR.lineY(st, i, x)));
+      // Ledger lines: horizontal segments at least 1.5 spaces long (line plus notehead) at ledger heights.
+      for (const i of [-1, -2, -3, -4, 5, 6, 7, 8]) {
+        const ys = [], ink = [];
+        for (let x = st.left; x <= st.right; x++) {
+          const y = Math.round(OMR.lineY(st, i, x));
+          ys.push(y);
+          ink.push(y > 0 && y < h - 1 && (b[y * w + x] || b[(y - 1) * w + x] || b[(y + 1) * w + x]) ? 1 : 0);
+        }
+        for (let k = 0; k < ink.length;) {
+          if (!ink[k]) { k++; continue; }
+          let e = k;
+          while (e + 1 < ink.length && (ink[e + 1] || (e + 2 < ink.length && ink[e + 2]))) e++;
+          if (e - k + 1 >= OMR_D * 1.5) for (let j = k; j <= e; j++) clearAt(st.left + j, ys[j], ledgerRun);
+          k = e + 1;
+        }
+      }
+    }
+    return s;
+  },
+
+  /** Chamfer distance from each ink pixel to the nearest paper pixel, in pixels. */
+  distance(s, w, h) {
+    const D = new Float32Array(w * h), INF = 1e9;
+    for (let i = 0; i < D.length; i++) D[i] = s[i] ? INF : 0;
+    const A = 1, B = Math.SQRT2;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x; if (!D[i]) continue;
+      let v = D[i];
+      if (x > 0) v = Math.min(v, D[i - 1] + A); else v = Math.min(v, A);
+      if (y > 0) { v = Math.min(v, D[i - w] + A); if (x > 0) v = Math.min(v, D[i - w - 1] + B); if (x < w - 1) v = Math.min(v, D[i - w + 1] + B); } else v = Math.min(v, A);
+      D[i] = v;
+    }
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+      const i = y * w + x; if (!D[i]) continue;
+      let v = D[i];
+      if (x < w - 1) v = Math.min(v, D[i + 1] + A); else v = Math.min(v, A);
+      if (y < h - 1) { v = Math.min(v, D[i + w] + A); if (x < w - 1) v = Math.min(v, D[i + w + 1] + B); if (x > 0) v = Math.min(v, D[i + w - 1] + B); } else v = Math.min(v, A);
+      D[i] = v;
+    }
+    return D;
+  },
+
+  /** Connected regions where mask(i) is true. Returns labels (0 = none) and per-region boxes. */
+  label(w, h, mask, eight) {
+    const lab = new Int32Array(w * h), comps = [null], stack = [];
+    for (let i0 = 0; i0 < w * h; i0++) {
+      if (lab[i0] || !mask(i0)) continue;
+      const id = comps.length, c = { id, x0: w, y0: h, x1: -1, y1: -1, area: 0, sx: 0, sy: 0, edge: false };
+      comps.push(c);
+      lab[i0] = id; stack.push(i0);
+      while (stack.length) {
+        const i = stack.pop(), x = i % w, y = (i - x) / w;
+        c.area++; c.sx += x; c.sy += y;
+        if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) c.edge = true;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy || (!eight && dx && dy)) continue;
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          const j = yy * w + xx;
+          if (!lab[j] && mask(j)) { lab[j] = id; stack.push(j); }
+        }
+      }
+      c.cx = c.sx / c.area; c.cy = c.sy / c.area; c.W = c.x1 - c.x0 + 1; c.H = c.y1 - c.y0 + 1;
+    }
+    return { lab, comps };
+  },
+
+  /** Main entry: a grey image of the music (already cropped to the page or lines) to a piece. */
+  read(img0, opts = {}) {
+    const inkLevel = opts.ink || 0.72;
+    const warnings = [];
+    const est = OMR.runStats(OMR.binarize(img0, Math.max(15, (Math.min(img0.w, img0.h) / 25) | 1), inkLevel), img0.w, img0.h);
+    if (est.votes < 20) throw new Error('No staff lines found. Hold the music closer and make sure it is sharp and well lit.');
+    if (est.d < 8) warnings.push(`The staff lines are only ${est.d} px apart. Hold the music closer, or scan fewer lines at a time.`);
+    const sc = opts.scale || Math.min(4, OMR_D / est.d);
+    const img = Math.abs(sc - 1) < 0.03 ? img0 : OMR.scale(img0, sc);
+    if (img.w * img.h > 16e6) throw new Error('The picture is too large. Crop it to fewer lines.');
+    const { w, h } = img;
+    const b = OMR.binarize(img, OMR_D * 3 + 1, inkLevel);
+    const rs = OMR.runStats(b, w, h);
+    const tan = OMR.deskew(b, w, h, (w * 0.25) | 0, (w * 0.75) | 0);
+    const staves = OMR.findStaves(b, w, h, tan);
+    if (!staves.length) throw new Error('No staff found. Crop closer to the music and check that the lines are sharp.');
+    // Every size check assumes lines exactly OMR_D apart. The first estimate can be a pixel off on a
+    // big frame, so measure the staves found and read again at the exact scale.
+    const spMed = staves.map(st => st.sp).sort((p, q) => p - q)[staves.length >> 1];
+    if (!opts.scale && Math.abs(spMed - OMR_D) > OMR_D * 0.03) return OMR.read(img0, { ...opts, scale: sc * OMR_D / spMed });
+    for (const st of staves) OMR.trackStaff(b, w, h, tan, st);
+    // Line thickness measured on the staff lines themselves (blur makes them thicker than printed).
+    const runs = [];
+    for (const st of staves) for (let x = st.left; x <= st.right; x += 3) for (let i = 0; i < 5; i++) {
+      const y = Math.round(OMR.lineY(st, i, x));
+      let yy = [y, y - 1, y + 1].find(v => v >= 0 && v < h && b[v * w + x]);
+      if (yy == null) continue;
+      let a = yy, z = yy;
+      while (a > 0 && b[(a - 1) * w + x]) a--;
+      while (z < h - 1 && b[(z + 1) * w + x]) z++;
+      runs.push(z - a + 1);
+    }
+    runs.sort((p, q) => p - q);
+    const thick = clamp(runs.length ? runs[(runs.length * 0.6) | 0] : rs.thick, 1, 8);
+    const s = OMR.removeLines(b, w, h, staves, thick);
+    const ink = OMR.label(w, h, i => s[i] === 1, true);
+    const paper = OMR.label(w, h, i => b[i] === 0, false);
+    // Pinholes (noise, a blurred half note's slit) would make a solid head look thin.
+    const filled = s.slice();
+    for (let i = 0; i < w * h; i++) if (!b[i]) { const pc = paper.comps[paper.lab[i]]; if (pc && !pc.edge && pc.area < OMR_D * OMR_D * 0.06) filled[i] = 1; }
+    const dist = OMR.distance(filled, w, h);
+    const ctx = { b, s, w, h, dist, ink, paper, thick, staves };
+    const out = { dbg: { b, s }, img, staves, warnings, heads: [], rests: [], bars: [], accs: [], dots: [], clefs: [], keys: [], slurs: [], cut: [], marks: [] };
+    out.dbg.ctx = ctx;
+    // Each symbol belongs to the nearest staff.
+    const staffOf = (x, y) => {
+      let best = null, bd = Infinity;
+      for (const st of staves) {
+        const mid = OMR.lineY(st, 2, x), dd = Math.abs(y - mid);
+        if (dd < bd && dd < st.sp * 7 && x >= st.left - OMR_D && x <= st.right + OMR_D) { bd = dd; best = st; }
+      }
+      return best;
+    };
+    const headsByStaff = new Map(staves.map(st => [st, []]));
+    for (const hd of OMR.findHeads(ctx)) {
+      const st = staffOf(hd.cx, hd.cy);
+      if (!st) continue;
+      hd.st = st;
+      const raw = (OMR.lineY(st, 4, hd.cx) - hd.cy) / (st.sp / 2);
+      hd.pos = Math.round(raw); // half-spaces above the bottom line (E4)
+      if (hd.pos < -9 || hd.pos > 18) continue;
+      if (hd.pos <= -2 || hd.pos >= 10) {
+        hd.pos = OMR.ledgerPos(ctx, hd, raw);
+        if (hd.pos == null) continue;
+      }
+      const comp = ink.comps[hd.label];
+      if (comp && comp.H > st.sp * 4.4 && comp.x0 < st.left + st.sp * 2) continue; // a loop of the clef
+      headsByStaff.get(st).push(hd);
+    }
+    // One head per stem: in a chord keep the top note (the melody).
+    for (const st of staves) {
+      const list = headsByStaff.get(st).sort((a, b) => a.cx - b.cx);
+      const kept = [];
+      for (const hd of list) {
+        const prev = kept[kept.length - 1];
+        if (prev && Math.abs(prev.cx - hd.cx) < OMR_D * 0.6) { if (hd.cy < prev.cy) kept[kept.length - 1] = hd; continue; }
+        kept.push(hd);
+      }
+      headsByStaff.set(st, kept);
+      for (const hd of kept) OMR.stemAndBeams(ctx, hd);
+      // Blur can fill a whole note's hole, leaving its two thick sides as two "heads".
+      for (let i = kept.length - 1; i > 0; i--) {
+        const p = kept[i - 1], q = kept[i];
+        if (!p.hollow && !q.hollow && !p.stem && !q.stem && p.pos === q.pos && q.cx - p.cx < OMR_D * 1.3) {
+          kept.splice(i - 1, 2, { ...p, cx: (p.cx + q.cx) / 2, hw: OMR_D * 0.8, hollow: true, box: [p.box[0], p.box[1], q.box[2], q.box[3]] });
+          i--;
+        }
+      }
+      // Only whole notes go without a stem. A solid blob without one is part of a rest, a clef,
+      // a sharp or a time signature; a "head" with an accidental's strokes is an accidental.
+      headsByStaff.set(st, kept.filter(hd => (hd.hollow || hd.stem) && !hd.accShape));
+    }
+    const allHeads = staves.flatMap(st => headsByStaff.get(st));
+    out.allHeads = allHeads;
+    const headLabels = new Set(allHeads.map(hd => hd.label).filter(Boolean));
+    // Every other ink region: dots, accidentals, rests, clefs, time signatures.
+    const syms = [];
+    out.syms = syms;
+    for (const c of ink.comps) {
+      if (!c || c.edge || c.area < 4 || headLabels.has(c.id)) continue;
+      const st = staffOf(c.cx, c.cy);
+      if (!st) continue;
+      const k = OMR.classify(ctx, st, c);
+      if (k) syms.push({ ...k, c, st });
+    }
+    const compsOf = new Map(staves.map(st => [st, []]));
+    for (const c of ink.comps) { if (c && !c.edge && c.area >= 8) { const st = staffOf(c.cx, c.cy); if (st) compsOf.get(st).push(c); } }
+    const pieceNotes = [], measureLengths = [], keyVotes = [];
+    let inBar = 0;
+    for (const st of staves) {
+      const D = st.sp;
+      const heads = headsByStaff.get(st);
+      const mine = syms.filter(x => x.st === st).sort((a, b) => a.c.x0 - b.c.x0);
+      const symOf = new Map(mine.map(x => [x.c, x]));
+      // Header: clef, then key signature accidentals, then maybe a time signature.
+      let headerEnd = st.left;
+      const clef = compsOf.get(st).find(c => c.x0 < st.left + D * 3 && !headLabels.has(c.id) && c.H > D * 2.6 && c.H < D * 10 && c.W > D * 0.9 && c.W < D * 4);
+      // Removing staff lines can break a clef into pieces. Unless the lines run off the picture's
+      // edge (cropped mid-line), the start of each line is a clef's place whether it was found or not.
+      const clefZone = clef ? clef.x1 : st.left > D * 2 ? st.left + D * 3.4 : null;
+      if (clefZone != null) {
+        headerEnd = clefZone;
+        const t0 = OMR.lineY(st, 0, st.left), t4 = OMR.lineY(st, 4, st.left);
+        out.clefs.push({ c: clef || { x0: st.left, y0: t0 - D * 1.5, x1: clefZone, y1: t4 + D * 1.5 } });
+        if (clef && symOf.has(clef)) symOf.get(clef).used = 'clef';
+        if (clef && clef.H <= D * 4.4) warnings.push('This looks like a bass or alto clef. The scanner reads treble clef only.');
+        let keyCount = 0, keyKind = null;
+        for (const c of compsOf.get(st).slice().sort((p, q) => p.x0 - q.x0)) {
+          if (c === clef || c.cx <= headerEnd || c.area < D * D * 0.15) continue;
+          if (c.x0 > headerEnd + D * 1.6) break;
+          const top = OMR.lineY(st, 0, c.cx), bot = OMR.lineY(st, 4, c.cx);
+          if (Math.abs(c.y0 - top) < D * 0.45 && Math.abs(c.y1 - bot) < D * 0.45) break; // a time signature spans exactly the staff
+          // A flat's loop can pass for a notehead, which keeps its region out of the symbol list.
+          const x = symOf.get(c) || (() => { const k = OMR.classify(ctx, st, c); return k && { ...k, c, st }; })();
+          if (x && x.kind === 'acc' && (x.acc === 1 || x.acc === -1)) {
+            if (keyKind && keyKind !== x.acc) break;
+            // An accidental right in front of a note belongs to that note.
+            if (heads.some(hd => (hd.stem || hd.hollow) && hd.cx - hd.hw - c.x1 > -D * 0.3 && hd.cx - hd.hw - c.x1 < D * 1.0)) break;
+            keyKind = x.acc; keyCount++; headerEnd = c.x1; x.used = 'key'; out.keys.push({ c, acc: x.acc });
+            continue;
+          }
+          // Key signature accidentals often touch each other: count their vertical strokes.
+          if (c.H >= D * 1.8 && c.H <= D * 4.6 && c.W >= D * 1.3 && c.W <= D * 7.5) {
+            const st2 = OMR.strokes(ctx, c, D), sx = st2.map(k => (k.x0 + k.x1) / 2);
+            // Accidental strokes are under 3.5 spaces; a stem with its head is longer.
+            if (sx.length < 2 || st2.some(k => k.bot - k.top > D * 3.5) || heads.some(hd => hd.label === c.id && hd.beams)) break;
+            const gaps = sx.slice(1).map((v, i) => v - sx[i]).sort((p, q) => p - q);
+            const kind = keyKind || (gaps[0] < D * 0.75 ? 1 : -1);
+            keyKind = kind; keyCount += kind === 1 ? Math.round(sx.length / 2) : sx.length; headerEnd = c.x1; out.keys.push({ c, acc: kind });
+            if (x) x.used = 'key';
+            continue;
+          }
+          break;
+        }
+        keyVotes.push(keyKind ? keyKind * Math.min(7, keyCount) : 0);
+        // Time signature: two stacked figures, or one C, right after the key.
+        const mid = OMR.lineY(st, 2, headerEnd);
+        const noteComps = new Set(heads.filter(hd => hd.stem || !hd.hollow).map(hd => hd.label));
+        const cand = compsOf.get(st).filter(c => !noteComps.has(c.id) && c.x0 > headerEnd - 2 && c.x0 < headerEnd + D * 2.5 && c.H >= D * 1.2 && c.H <= D * 4.6 && c.W >= D * 0.8 && c.W <= D * 2.2);
+        let ts = null;
+        for (const a of cand) for (const b2 of cand) {
+          if (!ts && a !== b2 && a.H <= D * 2.8 && b2.H <= D * 2.8 && a.cy < mid && b2.cy > mid && Math.min(a.x1, b2.x1) - Math.max(a.x0, b2.x0) > Math.min(a.W, b2.W) * 0.4) ts = [a, b2];
+        }
+        if (!ts) { // figures that touch on the middle line: one region spanning exactly the staff
+          const t0 = OMR.lineY(st, 0, headerEnd), t4 = OMR.lineY(st, 4, headerEnd);
+          const c1 = compsOf.get(st).find(c => c.x0 > headerEnd - 2 && c.x0 < headerEnd + D * 1.3 && c.W >= D * 1.0 && c.W <= D * 2.4 &&
+            Math.abs(c.y0 - t0) < D * 0.35 && Math.abs(c.y1 - t4) < D * 0.35);
+          if (c1) ts = [c1];
+        }
+        if (!ts) { const c1 = cand.find(c => c.H <= D * 2.8 && c.W >= D * 1.2 && Math.abs(c.cy - mid) < D * 0.6); if (c1) ts = [c1]; }
+        if (ts) {
+          headerEnd = Math.max(...ts.map(c => c.x1));
+          for (const c of ts) if (symOf.has(c)) symOf.get(c).used = 'time';
+          out.time = ts;
+        }
+      }
+      st.headerEnd = headerEnd;
+      // Events in reading order.
+      const ev = [];
+      for (const hd of heads) if (hd.cx - hd.hw > headerEnd) ev.push({ x: hd.cx, type: 'head', hd });
+      for (const x of mine) {
+        if (x.used || x.c.x1 <= headerEnd) continue;
+        if (x.kind === 'rest') ev.push({ x: x.c.cx, type: 'rest', r: x });
+      }
+      for (const bx of OMR.barlines(ctx, st, heads)) {
+        if (bx <= headerEnd + OMR_D * 0.5) continue;
+        ev.push({ x: bx, type: 'bar' });
+        // A repeat sign's two dots sit beside the bar line in the middle spaces; they belong to no note.
+        const y1 = OMR.lineY(st, 1, bx), y3 = OMR.lineY(st, 3, bx);
+        for (const x of mine) if (x.kind === 'dot' && !x.used && Math.abs(x.c.cx - bx) < D * 2 && x.c.cy > y1 && x.c.cy < y3) x.used = 'repeat';
+      }
+      ev.sort((a, b) => a.x - b.x);
+      // Lines running off the picture's edge mean a close-up of part of a line. A bar cut by the
+      // edge is incomplete, so only what lies between bar lines is kept there.
+      // A clef, or a margin before the lines, means the line starts here; corners dragged tight to
+      // the music still leave a few pixels.
+      const cropL = !clef && st.left <= D * 0.5, cropR = st.right >= ctx.w - 1 - D * 0.5;
+      const barAt = ev.map((e, i) => e.type === 'bar' ? i : -1).filter(i => i >= 0);
+      st.cut = [];
+      if ((cropL || cropR) && barAt.length && !(cropL && cropR && barAt.length < 2)) {
+        const a = cropL ? barAt[0] : 0, z = cropR ? barAt[barAt.length - 1] + 1 : ev.length;
+        st.cut = ev.filter((e, i) => (i < a || i >= z) && e.type !== 'bar');
+        ev.splice(z); ev.splice(0, a);
+      } else if (cropL && cropR && ev.some(e => e.type !== 'bar')) warnings.push('Include the bar lines on both sides of what you scan, so cut-off bars can be left out.');
+      out.cut.push(...st.cut);
+      st.ev = ev;
+    }
+    // Accidentals and dots attach to the nearest head or rest, on any staff: a staccato dot over a
+    // high note can be nearer the staff above.
+    const allEv = staves.flatMap(st => st.ev);
+    // A staccato dot stands alone. A dot with other ink right beside it is a piece of a fingering
+    // number or of text (the ball of a 3, the dot of an i).
+    const alone = (c, hd) => {
+      const m = Math.round(OMR_D * 0.5);
+      let n = 0;
+      for (let y = Math.max(0, c.y0 - m); y <= Math.min(h - 1, c.y1 + m); y++) for (let x = Math.max(0, c.x0 - m); x <= Math.min(w - 1, c.x1 + m); x++) {
+        const l = ink.lab[y * w + x];
+        if (s[y * w + x] && l !== c.id && l !== hd.label) n++;
+      }
+      return n <= OMR_D * OMR_D * 0.03;
+    };
+    for (const x of syms) {
+      if (x.used) continue;
+      if (x.kind === 'acc') {
+        const target = allEv.find(e => e.type === 'head' && e.hd.cx - e.hd.hw - x.c.x1 > -OMR_D * 0.3 && e.hd.cx - e.hd.hw - x.c.x1 < OMR_D * 1.9 && Math.abs(e.hd.cy - x.c.cy) < OMR_D * 2 && !e.hd.acc);
+        if (target) { target.hd.acc = x.acc; x.used = 'acc'; out.accs.push({ c: x.c, acc: x.acc }); }
+      } else if (x.kind === 'dot') {
+        const dx = x.c.cx, dy = x.c.cy;
+        let best = null, bd = Infinity;
+        for (const e of allEv) {
+          if (e.type === 'head') {
+            const hd = e.hd, gap = dx - (hd.cx + hd.hw);
+            if (gap > 0 && gap < OMR_D * 1.3 && Math.abs(dy - hd.cy) < OMR_D * 0.65 && !hd.dotted && gap < bd) { bd = gap; best = () => { hd.dotted = true; return 'dot'; }; }
+            const away = hd.stem ? -hd.stem : 1; // staccato sits on the side away from the stem
+            const vy = (dy - hd.cy) * away;
+            if (Math.abs(dx - hd.cx) < OMR_D * 0.55 && vy > OMR_D * 0.55 && vy < OMR_D * 1.9 && !hd.staccato && vy < bd && alone(x.c, hd)) { bd = vy; best = () => { hd.staccato = true; return 'stacc'; }; }
+          } else if (e.type === 'rest') {
+            const gap = dx - e.r.c.x1;
+            if (gap > 0 && gap < OMR_D * 1.1 && dy > e.r.c.y0 - OMR_D * 0.5 && dy < e.r.c.y1 + OMR_D * 0.3 && !e.r.dotted && gap < bd) { bd = gap; best = () => { e.r.dotted = true; return 'dot'; }; }
+          }
+        }
+        if (best) { x.used = best(); out.dots.push({ c: x.c, kind: x.used }); }
+      }
+    }
+    // Bow marks and position numerals, printed above the staff.
+    const posMarks = [];
+    {
+      const known = new Set(syms.filter(x => x.used).map(x => x.c));
+      for (const st of staves) {
+        const mine = st.ev.filter(e => e.type === 'head').map(e => e.hd);
+        const free = compsOf.get(st).filter(c => !headLabels.has(c.id) && !known.has(c) && c.cx > st.headerEnd - OMR_D && c.cy < OMR.lineY(st, 0, c.cx) + OMR_D * 0.5);
+        for (const m of OMR.findMarks(ctx, st, free)) {
+          if (m.kind === 'up' || m.kind === 'down') {
+            let best = null, bd = OMR_D * 1.1;
+            for (const hd of mine) { const d = Math.abs(hd.cx - m.cx); if (d < bd && !hd.bow) { bd = d; best = hd; } }
+            if (!best) continue;
+            best.bow = m.kind;
+          } else posMarks.push({ st, x: m.cx, pos: m.kind === 'III' ? 3 : 1 });
+          out.marks.push(m);
+        }
+      }
+    }
+    const lineStarts = [];
+    for (const st of staves) {
+      const ev = st.ev;
+      if (measureLengths.length && !lineStarts.includes(measureLengths.length)) lineStarts.push(measureLengths.length);
+      // Turn events into notes.
+      for (const e of ev) {
+        if (e.type === 'bar') {
+          if (inBar) { measureLengths.push(inBar); inBar = 0; }
+          out.bars.push({ x: e.x, st });
+          continue;
+        }
+        if (e.type === 'head') {
+          const hd = e.hd;
+          const vex = hd.hollow ? (hd.stem ? 'h' : 'w') : ['q', '8', '16', '32'][Math.min(3, hd.beams || 0)];
+          hd.noteIndex = pieceNotes.length;
+          pieceNotes.push({ isRest: false, pos: hd.pos, acc: hd.acc, vexDuration: vex, dotted: !!hd.dotted, staccato: !!hd.staccato, bar: measureLengths.length, bow: hd.bow });
+          out.heads.push(hd);
+        } else {
+          const r = e.r;
+          r.noteIndex = pieceNotes.length;
+          pieceNotes.push({ isRest: true, midi: null, vexDuration: r.rest, dotted: !!r.dotted, bar: measureLengths.length });
+          out.rests.push(r);
+        }
+        inBar++;
+      }
+      // A line normally ends with a bar line; if it was missed, end the bar here anyway.
+      if (inBar) { measureLengths.push(inBar); inBar = 0; }
+    }
+    if (!pieceNotes.length) throw new Error('Found the staff lines but no notes. Make sure the picture is sharp, then try again.');
+    const known = new Set(syms.map(x => x.c));
+    for (const st of staves) out.slurs.push(...OMR.findSlurs(ctx, st, compsOf.get(st).filter(c => !headLabels.has(c.id) && !known.has(c) && c.cx > st.headerEnd), headsByStaff.get(st)));
+    // A close-up of a bar has no key or time signature in it: the earlier scans' are passed in.
+    const fifths = keyVotes.length ? keyVotes.sort((a, b) => keyVotes.filter(v => v === b).length - keyVotes.filter(v => v === a).length)[0] : opts.fifths || 0;
+    const notes = OMR.spell(pieceNotes, fifths);
+    // "III" starts 3rd position at the note under it; "I" ends it. Without a numeral in this
+    // picture the earlier scans' position carries on (opts.position).
+    {
+      const at = posMarks.map(m => {
+        const order = staves.indexOf(m.st);
+        const hd = out.heads.find(q => staves.indexOf(q.st) > order || (q.st === m.st && q.cx > m.x - OMR_D * 1.2));
+        return { i: hd ? hd.noteIndex : notes.length, pos: m.pos };
+      }).sort((a, b) => a.i - b.i);
+      let cur = opts.position === 3 ? 3 : 1, k = 0;
+      notes.forEach((n, i) => {
+        while (k < at.length && at[k].i <= i) cur = at[k++].pos;
+        if (cur === 3 && !n.isRest) n.position = 3;
+      });
+      while (k < at.length) cur = at[k++].pos;
+      out.endPosition = cur;
+    }
+    pieceNotes.forEach((r, i) => { if (r.bow && !notes[i].isRest) notes[i].bow = r.bow; });
+    const time = !out.time && opts.beats ? { beats: opts.beats, beatType: opts.beatType } : OMR.guessTime(notes, measureLengths);
+    // A whole rest fills the bar whatever the time signature.
+    let i = 0;
+    for (const len of measureLengths) {
+      const bar = notes.slice(i, i + len);
+      if (bar.length === 1 && bar[0].isRest && bar[0].vexDuration === 'w') Object.assign(bar[0], durationForBeats(time.beats * 4 / time.beatType));
+      i += len;
+    }
+    if (!out.time && staves.length && !opts.beats) warnings.push('No time signature found; it was guessed from the bar lengths.');
+    out.piece = { title: 'Scanned piece', composer: '', fifths, keyFound: keyVotes.length > 0, timeFound: !!out.time, beats: time.beats, beatType: time.beatType, bpm: null, clef: 'treble', measureLengths, notes, lineStarts: lineStarts.filter(i => i < measureLengths.length), endPosition: out.endPosition,
+      slurs: out.slurs.filter((sl, i, a) => a.findIndex(o => o.start === sl.start && o.stop === sl.stop) === i).map(({ start, stop }) => ({ start, stop })) };
+    return out;
+  },
+
+  /** Bow marks (down-bow: a bracket open below; up-bow: a V) and the position numerals III and I,
+   *  among the regions above a staff. Returns { kind: 'down' | 'up' | 'III' | 'I', cx, box }. */
+  findMarks(ctx, st, comps) {
+    const { ink, w } = ctx, D = OMR_D, out = [];
+    const at = (c, x, y) => ink.lab[y * w + x] === c.id;
+    // Fraction of ink in a part of the region's box, given as fractions of its width and height.
+    const fill = (c, fx0, fx1, fy0, fy1) => {
+      let n = 0, tot = 0;
+      for (let y = Math.round(c.y0 + c.H * fy0); y <= Math.round(c.y0 + c.H * fy1 - 1); y++)
+        for (let x = Math.round(c.x0 + c.W * fx0); x <= Math.round(c.x0 + c.W * fx1 - 1); x++) { tot++; if (y <= c.y1 && x <= c.x1 && at(c, x, y)) n++; }
+      return tot ? n / tot : 0;
+    };
+    const rowSpan = (c, fy) => {
+      const y = Math.min(c.y1, Math.round(c.y0 + c.H * fy));
+      let a = -1, z = -1, n = 0;
+      for (let x = c.x0; x <= c.x1; x++) if (at(c, x, y)) { if (a < 0) a = x; z = x; n++; }
+      return a < 0 ? null : { a: (a - c.x0) / c.W, z: (z - c.x0 + 1) / c.W, ink: n / (z - a + 1) };
+    };
+    const strokes = [];
+    for (const c of comps) {
+      if (c.area < D * D * 0.12) continue;
+      const box = [c.x0, c.y0, c.x1, c.y1];
+      // Down-bow: a bar across the top, a leg down each side, nothing between the legs.
+      if (c.W >= D * 0.7 && c.W <= D * 1.8 && c.H >= D * 0.6 && c.H <= D * 1.6 && c.W >= c.H * 0.7) {
+        const cols = OMR.columnRuns(ctx, c), n = cols.length, edge = Math.max(1, Math.round(n * 0.2));
+        const longest = list => Math.max(0, ...list.map(r => r.len));
+        const mid = cols.slice(Math.round(n * 0.3), Math.round(n * 0.7));
+        if (longest(cols.slice(0, edge)) >= c.H * 0.85 && longest(cols.slice(n - edge)) >= c.H * 0.85 &&
+            mid.every(r => r.len >= 1 && r.len <= c.H * 0.5 && r.top <= c.y0 + c.H * 0.15) && fill(c, 0.3, 0.7, 0.55, 1) < 0.05) {
+          out.push({ kind: 'down', cx: c.cx, box }); continue;
+        }
+      }
+      // Up-bow: two arms far apart at the top, meeting in a point at the bottom.
+      if (c.W >= D * 0.5 && c.W <= D * 1.4 && c.H >= D * 0.8 && c.H <= D * 2.0 && c.H >= c.W * 0.9) {
+        const t = rowSpan(c, 0.12), m = rowSpan(c, 0.5), bt = rowSpan(c, 0.9);
+        if (t && m && bt && t.z - t.a > 0.7 && t.ink < 0.8 && m.z - m.a < t.z - t.a && m.z - m.a >= bt.z - bt.a &&
+            bt.z - bt.a < 0.55 && bt.a > 0.12 && bt.z < 0.88 && fill(c, 0.35, 0.65, 0, 0.3) < 0.15) {
+          out.push({ kind: 'up', cx: c.cx, box }); continue;
+        }
+      }
+      // Part of a numeral: one or more upright strokes of the region's full height, well above
+      // the staff's top line. Serifs can join neighbouring strokes into one region.
+      if (c.H >= D * 0.9 && c.H <= D * 2.4 && c.y1 < OMR.lineY(st, 0, c.cx) - D * 0.3) {
+        const cols = OMR.columnRuns(ctx, c);
+        let n = 0, inS = false, wide = 0, run = 0;
+        for (const r of cols) { const f = r.len >= c.H * 0.85; if (f) { run++; if (!inS) n++; } else run = 0; wide = Math.max(wide, run); inS = f; }
+        if (n >= 1 && n <= 3 && wide <= D * 0.5 && c.W <= n * c.H * 0.6 && fill(c, 0, 1, 0.35, 0.65) < 0.7) strokes.push({ c, n, cols });
+      }
+    }
+    // Numerals: three strokes side by side are III. One stroke with a serif in all four corners
+    // is I (the figure 1 of a fingering has none at the top right).
+    strokes.sort((p, q) => p.c.x0 - q.c.x0);
+    for (let i = 0; i < strokes.length;) {
+      const g = [strokes[i]];
+      let j = i + 1;
+      for (; j < strokes.length; j++) {
+        const p = g[g.length - 1].c, q = strokes[j].c;
+        if (q.x0 - p.x1 <= D * 0.6 && Math.abs(q.y0 - p.y0) <= D * 0.25 && Math.abs(q.y1 - p.y1) <= D * 0.25) g.push(strokes[j]); else break;
+      }
+      i = j;
+      const total = g.reduce((t, k) => t + k.n, 0), first = g[0].c, last = g[g.length - 1].c;
+      const box = [first.x0, Math.min(...g.map(k => k.c.y0)), last.x1, Math.max(...g.map(k => k.c.y1))];
+      if (total === 3) { out.push({ kind: 'III', cx: first.x0 + (last.x1 - first.x0) * 0.2, box }); continue; }
+      if (total !== 1) continue;
+      const c = first, sx = g[0].cols.map((r, k) => r.len >= c.H * 0.85 ? k : -1).filter(k => k >= 0);
+      const left = sx[0], right = c.W - 1 - sx[sx.length - 1];
+      const corner = (xa, xb, top) => {
+        let n = 0, tot = 0;
+        const ya = top ? c.y0 : Math.round(c.y1 - c.H * 0.16), yb = top ? Math.round(c.y0 + c.H * 0.16) : c.y1;
+        for (let y = ya; y <= yb; y++) for (let x = c.x0 + xa; x <= c.x0 + xb; x++) { tot++; if (at(c, x, y)) n++; }
+        return tot ? n / tot : 0;
+      };
+      const L = [0, left - 1], Rr = [sx[sx.length - 1] + 1, c.W - 1];
+      if (c.W >= D * 0.35 && left >= 2 && right >= 2 && Math.abs(left - right) <= Math.max(1, c.W * 0.2) &&
+          corner(...L, true) > 0.4 && corner(...Rr, true) > 0.4 && corner(...L, false) > 0.4 && corner(...Rr, false) > 0.4 &&
+          fill(c, 0, 1, 0.3, 0.7) < 0.6) out.push({ kind: 'I', cx: c.cx, box });
+    }
+    return out;
+  },
+
+  /** Slurs and ties: long thin curves from one note to a later one. Staff lines cut them where
+   *  they cross, so thin pieces that continue each other are joined first. */
+  findSlurs(ctx, st, comps, heads) {
+    const { ink, w } = ctx, D = st.sp;
+    const endY = (c, x0, x1) => {
+      let sy = 0, n = 0;
+      for (let x = x0; x <= x1; x++) for (let y = c.y0; y <= c.y1; y++) if (ink.lab[y * w + x] === c.id) { sy += y; n++; }
+      return n ? sy / n : c.cy;
+    };
+    const thin = comps.filter(c => c.W >= D * 0.5 && c.area / c.W <= D * 0.35 && c.H <= c.W * 0.6 + D * 1.2)
+      .map(c => ({ c, xl: c.x0, xr: c.x1, yl: endY(c, c.x0, Math.min(c.x1, c.x0 + 2)), yr: endY(c, Math.max(c.x0, c.x1 - 2), c.x1) }))
+      .sort((a, b) => a.xl - b.xl);
+    const chains = [];
+    for (const f of thin) {
+      // A slur running along a staff line loses that stretch with the line, so allow a longer gap there.
+      const onLine = (x, y) => [-2, -1, 0, 1, 2, 3, 4, 5, 6].some(i => Math.abs(OMR.lineY(st, i, x) - y) <= D * 0.35);
+      const ch = chains.find(k => f.xl - k.xr >= -3 && Math.abs(f.yl - k.yr) <= D * 0.6 &&
+        (f.xl - k.xr <= D * 0.9 || (f.xl - k.xr <= D * 3 && onLine(k.xr, k.yr) && onLine(f.xl, f.yl))));
+      if (ch) { ch.xr = f.xr; ch.yr = f.yr; ch.parts.push(f.c); }
+      else chains.push({ xl: f.xl, yl: f.yl, xr: f.xr, yr: f.yr, parts: [f.c] });
+    }
+    // The note at a slur's end: nearest by head or by stem end (slurs on the stem side end there).
+    const noteAt = (x, y) => {
+      let best = null, bd = D * 3;
+      for (const hd of heads) {
+        if (hd.noteIndex == null) continue;
+        for (const [ax, ay] of [[hd.cx, hd.cy], hd.stem ? [hd.stemX, hd.stemEnd] : null].filter(Boolean)) {
+          if (Math.abs(x - ax) > D * 1.6) continue;
+          const d = Math.hypot(x - ax, (y - ay) / 1.5);
+          if (d < bd) { bd = d; best = hd; }
+        }
+      }
+      return best;
+    };
+    const out = [];
+    for (const ch of chains) {
+      if (ch.xr - ch.xl < D * 1.6) continue;
+      const a = noteAt(ch.xl, ch.yl), b = noteAt(ch.xr, ch.yr);
+      if (!a || !b || a.noteIndex >= b.noteIndex) continue;
+      const box = [Math.min(...ch.parts.map(c => c.x0)), Math.min(...ch.parts.map(c => c.y0)), Math.max(...ch.parts.map(c => c.x1)), Math.max(...ch.parts.map(c => c.y1))];
+      out.push({ start: a.noteIndex, stop: b.noteIndex, box });
+    }
+    return out;
+  },
+
+  /** Filled heads from thick ink cores; hollow heads from small enclosed holes. */
+  findHeads(ctx) {
+    const { w, h, dist, s, ink, paper } = ctx, heads = [];
+    const coreT = OMR_D * 0.33;
+    const cores = OMR.label(w, h, i => dist[i] >= coreT, true);
+    for (const c of cores.comps) {
+      if (!c || c.W > OMR_D * 1.15 || c.H > OMR_D * 0.95) continue;
+      let peak = 0;
+      for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) peak = Math.max(peak, dist[y * w + x]);
+      if (peak > OMR_D * 0.75) continue; // a big solid blob (clef ball, smudge), not a notehead
+      const cx = Math.round(c.cx), cy = Math.round(c.cy);
+      // Width of the ink through the centre: a notehead is about 1.2 spaces wide.
+      const hrun = y => {
+        if (y < 0 || y >= h || !(s[y * w + cx] || s[y * w + cx - 1] || s[y * w + cx + 1])) return 0;
+        let l = cx, r = cx;
+        while (l > 1 && (s[y * w + l - 1] || s[y * w + l - 2])) l--;
+        while (r < w - 2 && (s[y * w + r + 1] || s[y * w + r + 2])) r++;
+        while (l < cx && !s[y * w + l]) l++;
+        while (r > cx && !s[y * w + r]) r--;
+        return r - l + 1;
+      };
+      let wMid = hrun(cy);
+      // A ledger line through the head makes the middle row as long as the line. Printed ledger
+      // lines are often too thick to be removed as lines, so measure just above and below it.
+      if (wMid > OMR_D * 2.2) wMid = Math.max(hrun(cy - Math.round(OMR_D * 0.28)), hrun(cy + Math.round(OMR_D * 0.28))) * 1.15;
+      if (wMid < OMR_D * 0.85 || wMid > OMR_D * 2.2) continue;
+      // A notehead is a solid oval; the thick bars of a sharp or a whole rest only fill part of one.
+      let inside = 0, tot = 0, holePx = 0;
+      for (let dy = -OMR_D * 0.38; dy <= OMR_D * 0.38; dy++) for (let dx = -OMR_D * 0.5; dx <= OMR_D * 0.5; dx++) {
+        if ((dx / (OMR_D * 0.5)) ** 2 + (dy / (OMR_D * 0.38)) ** 2 > 1) continue;
+        const x = Math.round(c.cx + dx), y = Math.round(c.cy + dy);
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        tot++;
+        if (ctx.b[y * w + x]) inside++;
+        else { const pc = paper.comps[paper.lab[y * w + x]]; if (pc && !pc.edge && pc.area < OMR_D * OMR_D * 0.3) holePx++; }
+      }
+      // Blur can nearly close a half note's hole; a few enclosed paper pixels still give it away.
+      const blurredHollow = holePx >= 5 && inside + holePx >= tot * 0.86; // fewer are specks in the print
+      if (inside < tot * 0.86 && !blurredHollow) continue;
+      // About one space tall: not a bar line or a sharp's stroke (taller), nor a rest's block (lower).
+      const vrun = x => {
+        if (x < 0 || x >= w) return 0;
+        let a = cy, z = cy;
+        if (!s[cy * w + x] && !s[(cy - 1) * w + x] && !s[(cy + 1) * w + x]) return 0;
+        // Step over single missing pixels: print has specks of paper inside the ink.
+        while (a > 1 && (s[(a - 1) * w + x] || s[(a - 2) * w + x]) && cy - a < OMR_D * 3) a--;
+        while (z < h - 2 && (s[(z + 1) * w + x] || s[(z + 2) * w + x]) && z - cy < OMR_D * 3) z++;
+        while (a < cy && !s[a * w + x]) a++;
+        while (z > cy && !s[z * w + x]) z--;
+        return z - a + 1;
+      };
+      const vMid = vrun(cx);
+      if (vMid > OMR_D * 1.6 || vMid < OMR_D * 0.8) continue;
+      heads.push({ cx: c.cx, cy: c.cy, hw: OMR_D * 0.62, hollow: blurredHollow, label: ink.lab[cy * w + cx], box: [c.cx - OMR_D * 0.62, c.cy - OMR_D * 0.5, c.cx + OMR_D * 0.62, c.cy + OMR_D * 0.5] });
+    }
+    // Holes are looked for with the staff lines still in: removing a line can cut the ring of a
+    // head that touches it. A line through a head splits its hole in two; join the halves.
+    const cand = paper.comps.filter(c => c && !c.edge && c.area <= OMR_D * OMR_D * 0.6 && c.W <= OMR_D * 1.3 && c.H <= OMR_D * 0.8)
+      .sort((p, q) => p.y0 - q.y0);
+    const used = new Set(), groups = [];
+    for (const c of cand) {
+      if (used.has(c)) continue;
+      const g = [c];
+      for (const o of cand) {
+        if (o === c || used.has(o)) continue;
+        const gap = o.y0 - c.y1 - 1, ov = Math.min(c.x1, o.x1) - Math.max(c.x0, o.x0);
+        if (gap >= 1 && gap <= ctx.thick + 3 && ov >= Math.min(c.W, o.W) * 0.5) { g.push(o); used.add(o); break; }
+      }
+      used.add(c); groups.push(g);
+    }
+    const B = ctx.b;
+    for (const g of groups) {
+      const x0 = Math.min(...g.map(c => c.x0)), x1 = Math.max(...g.map(c => c.x1)), y0 = Math.min(...g.map(c => c.y0)), y1 = Math.max(...g.map(c => c.y1));
+      const W = x1 - x0 + 1, H = y1 - y0 + 1, area = g.reduce((t, c) => t + c.area, 0);
+      // An oval hole fills about 3/4 of its box; the box between two stems and two staff lines is full.
+      if (area > W * H * 0.86) continue;
+      // Two halves include the line between them, and a printed ledger line can be thick.
+      if (area < OMR_D * OMR_D * 0.04 || W < OMR_D * 0.25 || H < OMR_D * 0.12 || H > OMR_D * (g.length > 1 ? 1.1 : 0.85) || H > W * 1.45) continue;
+      const big = g.reduce((m, c) => c.area > m.area ? c : m, g[0]);
+      // The ring: scan out from inside the hole to where the ink ends.
+      const reach = (sx, sy, dx, dy) => {
+        let x = Math.round(sx), y = Math.round(sy), n = 0;
+        while (x >= 0 && y >= 0 && x < w && y < h && !B[y * w + x] && n < OMR_D * 2) { x += dx; y += dy; n++; }
+        const inner = n;
+        while (x >= 0 && y >= 0 && x < w && y < h && B[y * w + x] && n < OMR_D * 2) { x += dx; y += dy; n++; }
+        return { wall: n - inner, x: x - dx, y: y - dy };
+      };
+      const L = reach(big.cx, big.cy, -1, 0), R = reach(big.cx, big.cy, 1, 0);
+      const topC = g[0], botC = g[g.length - 1];
+      const U = reach(topC.cx, topC.cy, 0, -1), Dn = reach(botC.cx, botC.cy, 0, 1);
+      if (!L.wall || !R.wall || !U.wall || !Dn.wall) continue;
+      const half = (R.x - L.x + 1) / 2, halfH = (Dn.y - U.y + 1) / 2;
+      if (half < OMR_D * 0.5 || half > OMR_D * 1.15 || halfH < OMR_D * 0.3 || halfH > OMR_D * 0.8) continue;
+      // Ring walls are thin; a sharp's middle has long strokes instead.
+      if (Math.max(L.wall, R.wall) > OMR_D * 0.6) continue;
+      const hx = (L.x + R.x) / 2, hy = (U.y + Dn.y) / 2;
+      let lx = Math.round(L.x), ly = Math.round(big.cy);
+      while (lx < w - 1 && !s[ly * w + lx]) lx++;
+      heads.push({ cx: hx, cy: hy, hw: half, hollow: true, label: ink.lab[ly * w + lx],
+        box: [hx - half, hy - OMR_D * 0.5, hx + half, hy + OMR_D * 0.5] });
+    }
+    return heads;
+  },
+
+  /** Position of a head outside the staff, from the ledger line next to it. Measuring from the
+   *  staff alone drifts by a step a few lines out, and printed ledger lines are hand-placed. The
+   *  line sticks out on both sides of the head: through its middle (an even position) or just
+   *  above or below it (odd). No ledger line means text or a fingering, not a note: null. */
+  ledgerPos(ctx, hd, raw) {
+    const { b, w, h } = ctx, D = OMR_D, cy = hd.cy;
+    const stubs = [];
+    for (const [xa, xb] of [[hd.cx - hd.hw - D * 0.4, hd.cx - hd.hw - D * 0.1], [hd.cx + hd.hw + D * 0.1, hd.cx + hd.hw + D * 0.4]]) {
+      let run = [];
+      for (let y = Math.round(cy - D * 1.3); y <= Math.round(cy + D * 1.3) + 1; y++) {
+        let n = 0, tot = 0;
+        if (y >= 0 && y < h) for (let x = Math.round(xa); x <= Math.round(xb); x++) { tot++; if (x >= 0 && x < w && b[y * w + x]) n++; }
+        if (tot && n >= tot * 0.7) run.push(y);
+        else { if (run.length && run.length <= D * 0.4) stubs.push((run[0] + run[run.length - 1]) / 2); run = []; }
+      }
+    }
+    if (!stubs.length) return null;
+    const near = stubs.reduce((m, y) => Math.abs(y - cy) < Math.abs(m - cy) ? y : m);
+    const off = Math.abs(near - cy);
+    const pick = parity => { const p = Math.round(raw); return (((p % 2) + 2) % 2) === parity ? p : (raw > p ? p + 1 : p - 1); };
+    if (off <= D * 0.24) return pick(0);
+    // Hanging under a line (below the staff) or sitting on one (above); the line is on the staff's side.
+    if (off <= D * 0.8 && (near < cy) === (raw < 4)) return pick(1);
+    // A line further away on the staff's side: a head in the space beyond the last ledger line is not written.
+    return off <= D * 1.25 && (near < cy) === (raw < 4) ? pick(0) : null;
+  },
+
+  /** Heads above or below the staff must sit on or between ledger lines; this drops text and fingerings. */
+  ledgersOk(ctx, st, hd) {
+    const { b, w, h, thick } = ctx;
+    const need = [];
+    if (hd.pos <= -2) for (let p = -2; p >= hd.pos; p -= 2) need.push(p);
+    if (hd.pos >= 10) for (let p = 10; p <= hd.pos; p += 2) need.push(p);
+    for (const p of need) {
+      const i = 4 - p / 2;
+      const y = Math.round(OMR.lineY(st, i, hd.cx));
+      const seg = (xa, xb) => {
+        let n = 0, tot = 0;
+        for (let x = Math.round(xa); x <= Math.round(xb); x++) {
+          tot++;
+          if (x < 0 || x >= w) continue;
+          for (let dy = -thick - 1; dy <= thick + 1; dy++) { const yy = y + dy; if (yy >= 0 && yy < h && b[yy * w + x]) { n++; break; } }
+        }
+        return n / Math.max(1, tot);
+      };
+      const left = seg(hd.cx - hd.hw - OMR_D * 0.35, hd.cx - hd.hw - OMR_D * 0.05);
+      const right = seg(hd.cx + hd.hw + OMR_D * 0.05, hd.cx + hd.hw + OMR_D * 0.35);
+      if (Math.max(left, right) < 0.7) return false;
+    }
+    return true;
+  },
+
+  /** Stem side and length, then beams or flags counted across the stem's far end. */
+  stemAndBeams(ctx, hd) {
+    const { s, w, h } = ctx;
+    const run = (x, dir) => {
+      if (x < 0 || x >= w) return 0;
+      let y = Math.round(hd.cy), gap = 0, n = 0, last = 0, seen = false;
+      while (y >= 0 && y < h && n < OMR_D * 6) {
+        // A printed head is a tilted oval: its stem joins above or below the middle, so the stem's
+        // column can be empty at the middle row.
+        if (s[y * w + x]) { gap = 0; last = n; seen = true; } else if (++gap > (seen ? 2 : OMR_D * 0.45)) break;
+        y += dir; n++;
+      }
+      return last;
+    };
+    let up = { len: 0, x: 0 }, down = { len: 0, x: 0 };
+    for (let x = Math.round(hd.cx + hd.hw - OMR_D * 0.4); x <= Math.round(hd.cx + hd.hw + OMR_D * 0.2); x++) { const l = run(x, -1); if (l > up.len) up = { len: l, x }; }
+    for (let x = Math.round(hd.cx - hd.hw - OMR_D * 0.2); x <= Math.round(hd.cx - hd.hw + OMR_D * 0.4); x++) { const l = run(x, 1); if (l > down.len) down = { len: l, x }; }
+    // An accidental's strokes run past its "head": up on the left (flat, natural) or down on the
+    // right (sharp, natural). A note's stem only goes up on the right or down on the left.
+    let leftUp = 0, rightDown = 0;
+    for (let x = Math.round(hd.cx - hd.hw + OMR_D * 0.05); x <= Math.round(hd.cx - hd.hw + OMR_D * 0.35); x++) leftUp = Math.max(leftUp, run(x, -1));
+    for (let x = Math.round(hd.cx + hd.hw - OMR_D * 0.35); x <= Math.round(hd.cx + hd.hw - OMR_D * 0.05); x++) rightDown = Math.max(rightDown, run(x, 1));
+    hd.accShape = leftUp >= OMR_D * 1.9 || rightDown >= OMR_D * 1.9;
+    const best = up.len >= down.len ? { ...up, dir: -1 } : { ...down, dir: 1 };
+    if (best.len < OMR_D * 2.3) { hd.stem = 0; hd.beams = 0; return; }
+    hd.stem = best.dir; hd.stemX = best.x; hd.stemEnd = hd.cy + best.dir * best.len;
+    // Count crossings of thick ink beside the stem, from its end back towards the head.
+    const span = Math.min(OMR_D * 2.4, best.len - OMR_D * 1.4);
+    // Blur can merge two beams into one band; a band's thickness tells how many it holds.
+    const beamsIn = len => len < OMR_D * 0.18 || len > OMR_D * 1.8 ? 0 : Math.max(1, Math.round((len + OMR_D * 0.25) / (OMR_D * 0.75)));
+    // Beams and flags are joined to the stem; a fingering number printed beside its end is not.
+    const lab = ctx.ink.lab, stemLab = lab[Math.round(hd.cy + best.dir * best.len * 0.6) * w + best.x] || hd.label;
+    const count = x => {
+      if (x < 0 || x >= w) return 0;
+      let n = 0, inRun = 0, gap = 9;
+      // Start past the stem's end: beside the stem a slanted beam lies partly beyond it.
+      for (let k = -Math.round(OMR_D * 0.6); k <= span; k++) {
+        const y = Math.round(hd.stemEnd - best.dir * k);
+        if (y < 0 || y >= h) break;
+        if (s[y * w + x] && lab[y * w + x] === stemLab) { inRun++; gap = 0; } else { if (inRun && ++gap > 1) { n += beamsIn(inRun); inRun = 0; } }
+      }
+      n += beamsIn(inRun);
+      return n;
+    };
+    let beams = 0;
+    for (const side of [-1, 1]) {
+      const a = count(Math.round(best.x + side * OMR_D * 0.45)), b2 = count(Math.round(best.x + side * OMR_D * 0.8));
+      beams = Math.max(beams, Math.min(a, b2));
+    }
+    hd.beams = beams;
+  },
+
+  /** Longest vertical run inside one region, per column. */
+  columnRuns(ctx, c) {
+    const { ink, w } = ctx, out = [];
+    for (let x = c.x0; x <= c.x1; x++) {
+      let best = 0, cur = 0, top = 0, bt = 0, bb = 0;
+      for (let y = c.y0; y <= c.y1 + 1; y++) {
+        if (y <= c.y1 && ink.lab[y * w + x] === c.id) { if (!cur) top = y; cur++; }
+        else { if (cur > best) { best = cur; bt = top; bb = y - 1; } cur = 0; }
+      }
+      out.push({ len: best, top: bt, bot: bb });
+    }
+    return out;
+  },
+
+  /** Vertical strokes (runs longer than 1.3 spaces) inside one region, left to right. */
+  strokes(ctx, c, D, cols) {
+    const out = [];
+    let cur = null;
+    cols = cols || OMR.columnRuns(ctx, c);
+    // Relative to the longest run: blur can join a sharp's bars and the staff line between them.
+    const lim = Math.max(D * 1.3, Math.max(...cols.map(r => r.len)) * 0.8);
+    cols.forEach((r, i) => {
+      if (r.len >= lim) { if (!cur) { cur = { x0: i, x1: i, top: r.top, bot: r.bot }; out.push(cur); } else { cur.x1 = i; cur.top = Math.min(cur.top, r.top); cur.bot = Math.max(cur.bot, r.bot); } }
+      else cur = null;
+    });
+    return out;
+  },
+
+  classify(ctx, st, c) {
+    const D = st.sp, { W, H } = c, top = OMR.lineY(st, 0, c.cx), bot = OMR.lineY(st, 4, c.cx);
+    const fill = c.area / (W * H);
+    if (W >= D * 0.22 && H >= D * 0.22 && W <= D * 0.7 && H <= D * 0.7 && W / H > 0.6 && W / H < 1.6 && fill > 0.55) return { kind: 'dot' };
+    if (H > D * 4.4) return { kind: 'clef' };
+    const inside = c.cy > top - D * 0.2 && c.cy < bot + D * 0.2;
+    if (H >= D * 0.3 && H <= D * 0.85 && W >= D * 0.8 && W <= D * 1.8 && fill > 0.7 && inside) {
+      // Whole rest hangs below line 2, half rest sits on line 3.
+      const rel = (c.cy - top) / D;
+      return { kind: 'rest', rest: rel < 1.5 ? 'w' : 'h' };
+    }
+    const cols = OMR.columnRuns(ctx, c), strokes = OMR.strokes(ctx, c, D, cols);
+    // Accidentals have strokes running nearly their full height; a rest's longest vertical run is short.
+    const longest = Math.max(0, ...cols.map(r => r.len));
+    if (H >= D * 1.5 && H <= D * 3.9 && W >= D * 0.35 && W <= D * 1.5 && strokes.length && longest >= H * 0.62) {
+      if (strokes.length >= 2) {
+        const [a, b] = strokes;
+        const offs = Math.abs(a.top - b.top) + Math.abs(a.bot - b.bot);
+        return { kind: 'acc', acc: offs > D * 1.0 && W < D * 1.25 ? 0 : 1 }; // a natural's strokes are offset; a sharp's are level
+      }
+      const sx = (strokes[0].x0 + strokes[0].x1) / 2;
+      if (sx < W * 0.4 && W >= D * 0.45) {
+        // A flat's belly is in the lower part.
+        const midY = c.y0 + H * 0.55;
+        let lowInk = 0, highInk = 0;
+        for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0 + strokes[0].x1 + 2; x <= c.x1; x++) if (ctx.ink.lab[y * ctx.w + x] === c.id) { if (y > midY) lowInk++; else highInk++; }
+        if (lowInk > highInk * 1.5) return { kind: 'acc', acc: -1 };
+      }
+      // Otherwise maybe a blurred rest: fall through.
+    }
+    if (W >= D * 0.45 && W <= D * 1.25 && c.cy > top + D * 0.4 && c.cy < bot - D * 0.4) {
+      if (H >= D * 2.45 && H <= D * 3.6) {
+        // A 16th rest's right edge is one straight slant; a quarter rest zigzags.
+        const xs = [], ys = [];
+        for (let y = c.y0 + Math.round(H * 0.15); y <= c.y1 - Math.round(H * 0.15); y++) {
+          for (let x = c.x1; x >= c.x0; x--) if (ctx.ink.lab[y * ctx.w + x] === c.id) { xs.push(x); ys.push(y); break; }
+        }
+        const n = xs.length, my = ys.reduce((a, v) => a + v, 0) / n, mx = xs.reduce((a, v) => a + v, 0) / n;
+        let sxy = 0, syy = 0;
+        for (let i = 0; i < n; i++) { sxy += (ys[i] - my) * (xs[i] - mx); syy += (ys[i] - my) ** 2; }
+        const k = sxy / (syy || 1);
+        let err = 0;
+        for (let i = 0; i < n; i++) err += (xs[i] - mx - k * (ys[i] - my)) ** 2;
+        const rms = Math.sqrt(err / Math.max(1, n));
+        return { kind: 'rest', rest: rms < D * 0.08 && k < -0.15 ? '16' : 'q' };
+      }
+      if (H >= D * 1.2 && H < D * 2.45) return { kind: 'rest', rest: '8' };
+    }
+    return null;
+  },
+
+  /** Bar lines: thin vertical lines from the top staff line to the bottom one, and no further. */
+  barlines(ctx, st, heads) {
+    const { b, w, h } = ctx, xs = [];
+    for (let x = st.left; x <= st.right; x++) {
+      const y0 = Math.round(OMR.lineY(st, 0, x)), y4 = Math.round(OMR.lineY(st, 4, x));
+      let n = 0;
+      for (let y = y0; y <= y4; y++) if (b[y * w + x] || (x > 0 && b[y * w + x - 1]) || (x < w - 1 && b[y * w + x + 1])) n++;
+      if (n < (y4 - y0 + 1) * 0.92) continue;
+      const beyond = y => { let k = 0; for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (y >= 0 && y < h && xx >= 0 && xx < w && b[y * w + xx]) k++; } return k; };
+      if (beyond(Math.round(y0 - st.sp * 0.6)) || beyond(Math.round(y4 + st.sp * 0.6))) continue;
+      xs.push(x);
+    }
+    const groups = [];
+    for (const x of xs) {
+      const g = groups[groups.length - 1];
+      if (g && x - g.x1 <= OMR_D * 0.9) g.x1 = x; else groups.push({ x0: x, x1: x });
+    }
+    return groups
+      .filter(g => g.x1 - g.x0 <= OMR_D * 2.6) // up to a repeat sign's two thick bars
+      .filter(g => { // nothing else beside it (the sides of time signature figures look like bar lines)
+        let n = 0, tot = 0;
+        const s = ctx.s;
+        for (let y = Math.round(OMR.lineY(st, 0, g.x0)); y <= Math.round(OMR.lineY(st, 4, g.x0)); y++) {
+          tot++;
+          const xl = Math.round(g.x0 - OMR_D * 0.5), xr = Math.round(g.x1 + OMR_D * 0.5);
+          if ((xl >= 0 && s[y * w + xl]) || (xr < w && s[y * w + xr])) n++;
+        }
+        return n < tot * 0.3;
+      })
+      .filter(g => !heads.some(hd => (g.x0 <= hd.cx + hd.hw + OMR_D * 0.25 && g.x1 >= hd.cx - hd.hw - OMR_D * 0.25)))
+      .map(g => (g.x0 + g.x1) / 2);
+  },
+
+  /** A piece as one sequence: notes with a bar marker after each bar, for aligning reads. */
+  toSeq(p) {
+    const out = [];
+    let i = 0;
+    const starts = new Set(p.lineStarts || []);
+    p.measureLengths.forEach((len, bi) => {
+      for (const n of p.notes.slice(i, i + len)) out.push(n);
+      out.push({ bar: true, lineEnd: starts.has(bi + 1) || bi === p.measureLengths.length - 1 });
+      i += len;
+    });
+    return out;
+  },
+  fromSeq(seq) {
+    const notes = [], measureLengths = [], unsure = [], lineStarts = [];
+    let inBar = 0;
+    for (const it of seq) {
+      if (it.bar) {
+        if (inBar) measureLengths.push(inBar);
+        inBar = 0;
+        if (it.lineEnd && measureLengths.length && !lineStarts.includes(measureLengths.length)) lineStarts.push(measureLengths.length);
+        continue;
+      }
+      if (it.unsure) unsure.push(notes.length);
+      const { unsure: _u, ...n } = it;
+      notes.push(n); inBar++;
+    }
+    if (inBar) measureLengths.push(inBar);
+    return { notes, measureLengths, unsure, lineStarts: lineStarts.filter(i => i < measureLengths.length) };
+  },
+  itemCost(a, b) {
+    if (a.bar || b.bar) return a.bar && b.bar ? 0 : 1.5;
+    const sp = a.isRest === b.isRest && (a.isRest || a.midi === b.midi);
+    const sd = a.vexDuration === b.vexDuration && !!a.dotted === !!b.dotted;
+    return sp && sd ? 0 : sp || sd ? 0.5 : 1;
+  },
+  /** Edit-distance alignment. ops: [i, j] pairs where -1 means a gap on that side. */
+  align(A, B) {
+    const n = A.length, m = B.length, W = m + 1, dp = new Float32Array((n + 1) * W);
+    for (let i = 0; i <= n; i++) dp[i * W] = i;
+    for (let j = 0; j <= m; j++) dp[j] = j;
+    for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++)
+      dp[i * W + j] = Math.min(dp[(i - 1) * W + j] + 1, dp[i * W + j - 1] + 1, dp[(i - 1) * W + j - 1] + OMR.itemCost(A[i - 1], B[j - 1]));
+    const ops = [];
+    let i = n, j = m;
+    while (i > 0 || j > 0) {
+      if (i > 0 && j > 0 && dp[i * W + j] === dp[(i - 1) * W + j - 1] + OMR.itemCost(A[i - 1], B[j - 1])) { ops.push([i - 1, j - 1]); i--; j--; }
+      else if (i > 0 && dp[i * W + j] === dp[(i - 1) * W + j] + 1) { ops.push([i - 1, -1]); i--; }
+      else { ops.push([-1, j - 1]); j--; }
+    }
+    return { cost: dp[n * W + m], ops: ops.reverse() };
+  },
+  /** Several reads of the same lines → one, voting note by note (pitch and length separately).
+   *  Notes that most but not all reads agree on are marked unsure. ref: the read closest to the others. */
+  vote(pieces) {
+    const seqs = pieces.map(p => OMR.toSeq(p)), n = seqs.length;
+    let ref = 0, best = Infinity;
+    seqs.forEach((a, i) => { const t = seqs.reduce((sum, b, j) => sum + (i === j ? 0 : OMR.align(a, b).cost), 0); if (t < best) { best = t; ref = i; } });
+    const R = seqs[ref], slots = R.map(it => [it]), ins = Array.from({ length: R.length + 1 }, () => []);
+    seqs.forEach((sq, k) => {
+      if (k === ref) return;
+      const got = new Array(R.length).fill(null), extra = Array.from({ length: R.length + 1 }, () => []);
+      let next = 0;
+      for (const [i, j] of OMR.align(R, sq).ops) {
+        if (i >= 0) { if (j >= 0) got[i] = sq[j]; next = i + 1; } else extra[next].push(sq[j]);
+      }
+      got.forEach((g, i) => slots[i].push(g));
+      extra.forEach((e, i) => { if (e.length) ins[i].push(e[0]); });
+    });
+    const sure = c => c >= n * 0.8 - 1e-9;
+    const top = (items, key) => {
+      const count = new Map();
+      for (const it of items) { const k = key(it); count.set(k, (count.get(k) || 0) + 1); }
+      let bk = null, bc = -1;
+      for (const [k, c] of count) if (c > bc) { bk = k; bc = c; }
+      return { item: items.find(it => key(it) === bk), count: bc };
+    };
+    const decide = items => {
+      const bars = items.filter(it => it.bar).length, notes = items.filter(it => !it.bar);
+      if (bars >= notes.length) return { bar: true, lineEnd: items.filter(it => it.lineEnd).length * 2 > bars };
+      const p = top(notes, it => it.isRest ? 'r' : it.step + it.alter + '/' + it.octave);
+      const d = top(notes, it => it.vexDuration + (it.dotted ? '.' : ''));
+      const st = notes.filter(it => it.staccato).length * 2 > notes.length;
+      const out = p.item.isRest ? { isRest: true, midi: null } : { isRest: false, step: p.item.step, alter: p.item.alter, octave: p.item.octave, midi: p.item.midi };
+      Object.assign(out, { vexDuration: d.item.vexDuration, dotted: d.item.dotted });
+      if (st && !out.isRest) out.staccato = true;
+      if (!out.isRest) {
+        for (const bow of ['up', 'down']) if (notes.filter(it => it.bow === bow).length * 2 > notes.length) out.bow = bow;
+        if (notes.filter(it => it.position === 3).length * 2 > notes.length) out.position = 3;
+      }
+      if (!sure(p.count) || !sure(d.count)) out.unsure = true;
+      return out;
+    };
+    const seq = [], outNote = new Map();
+    let noteCount = 0;
+    for (let i = 0; i <= R.length; i++) {
+      // Something most reads saw that the reference read missed.
+      if (ins[i].length > n / 2) { const it = decide(ins[i]); if (!it.bar) { noteCount++; if (!sure(ins[i].length)) it.unsure = true; } seq.push(it); }
+      if (i === R.length) break;
+      const present = slots[i].filter(Boolean);
+      if (present.length <= n / 2) continue;
+      const it = decide(present);
+      if (!it.bar) { outNote.set(i, noteCount++); if (!sure(present.length)) it.unsure = true; }
+      seq.push(it);
+    }
+    const { notes, measureLengths, unsure, lineStarts } = OMR.fromSeq(seq);
+    const fifths = top(pieces, p => p.fifths).item.fifths;
+    const timed = pieces.find(p => p.timeFound);
+    const time = timed || pieces[ref]; // without a time signature the reference read's guess (or the one passed in)
+    // Slurs come from the reference read, moved to where its notes ended up.
+    const slurs = (pieces[ref].slurs || []).map(sl => ({ start: outNote.get(OMR.seqIndex(pieces[ref], sl.start)), stop: outNote.get(OMR.seqIndex(pieces[ref], sl.stop)) }))
+      .filter(sl => sl.start != null && sl.stop != null && sl.start < sl.stop);
+    // Where each note of the reference read ended up (null: voted out), to label the overlay.
+    const refNote = pieces[ref].notes.map((_, k) => outNote.get(OMR.seqIndex(pieces[ref], k)) ?? null);
+    return { piece: { ...pieces[ref], fifths, beats: time.beats, beatType: time.beatType, notes, measureLengths, lineStarts, slurs }, unsure, ref, refNote, n };
+  },
+  /** Joins parts scanned one after another. Bars at the start of a part that repeat the end of
+   *  the previous one (overlapping pictures) are skipped. */
+  join(parts) {
+    let seq = [], noteCount = 0;
+    const skipped = [], slurs = [], offsets = [], cuts = [];
+    for (const part of parts) {
+      const s = OMR.toSeq(part.piece);
+      part.piece.notes.forEach((n, i) => { if (part.unsure.includes(i)) s[OMR.seqIndex(part.piece, i)] = { ...s[OMR.seqIndex(part.piece, i)], unsure: true }; });
+      const barEnds = sq => sq.map((it, i) => it.bar ? i : -1).filter(i => i >= 0);
+      const aEnds = barEnds(seq), bEnds = barEnds(s);
+      let cut = 0;
+      for (let k = Math.min(8, aEnds.length, bEnds.length); k >= 1; k--) {
+        const tail = seq.slice(aEnds.length > k ? aEnds[aEnds.length - k - 1] + 1 : 0), head = s.slice(0, bEnds[k - 1] + 1);
+        const notesIn = head.filter(it => !it.bar).length;
+        if (notesIn >= 3 && OMR.align(tail, head).cost <= Math.max(tail.length, head.length) * 0.2) { cut = bEnds[k - 1] + 1; break; }
+      }
+      skipped.push(cut ? s.slice(0, cut).filter(it => it.bar).length : 0);
+      const cutNotes = s.slice(0, cut).filter(it => !it.bar).length;
+      offsets.push(noteCount - cutNotes); cuts.push(cutNotes);
+      for (const sl of part.piece.slurs || []) if (sl.start >= cutNotes) slurs.push({ start: sl.start - cutNotes + noteCount, stop: sl.stop - cutNotes + noteCount });
+      seq = seq.concat(s.slice(cut));
+      noteCount += part.piece.notes.length - cutNotes;
+    }
+    const { notes, measureLengths, unsure, lineStarts } = OMR.fromSeq(seq);
+    const key = new Map();
+    const withKey = parts.filter(p => p.piece.keyFound);
+    for (const p of withKey.length ? withKey : parts) key.set(p.piece.fifths, (key.get(p.piece.fifths) || 0) + p.piece.notes.length);
+    const fifths = [...key].sort((a, b) => b[1] - a[1])[0][0];
+    const timed = parts.find(p => p.piece.timeFound);
+    const time = timed ? { beats: timed.piece.beats, beatType: timed.piece.beatType } : notes.length ? OMR.guessTime(notes, measureLengths) : { beats: 4, beatType: 4 };
+    return { piece: { title: 'Scanned piece', composer: '', fifths, beats: time.beats, beatType: time.beatType, bpm: null, clef: 'treble', slurs, measureLengths, notes, lineStarts }, unsure, skipped, offsets, cuts };
+  },
+  /** Index in toSeq(p) of note i. */
+  seqIndex(p, i) {
+    let bars = 0, seen = 0;
+    for (const len of p.measureLengths) { if (i < seen + len) return i + bars; seen += len; bars++; }
+    return i + bars;
+  },
+
+  /** Staff position + accidentals → pitch. Accidentals last to the end of the bar. */
+  spell(raw, fifths) {
+    const key = keyAccidentalMap(fifths);
+    let bar = -1, inBar = {};
+    return raw.map(r => {
+      if (r.bar !== bar) { bar = r.bar; inBar = {}; }
+      const base = { vexDuration: r.vexDuration, dotted: r.dotted };
+      if (r.isRest) return { isRest: true, midi: null, ...base };
+      const idx = 30 + r.pos; // E4 = octave 4 × 7 + 2
+      const step = DIATONIC_STEPS[mod(idx, 7)], octave = Math.floor(idx / 7), id = step + octave;
+      if (r.acc != null) inBar[id] = r.acc;
+      const alter = id in inBar ? inBar[id] : (key[step] || 0);
+      const n = { isRest: false, step, alter, octave, midi: midiOfNote(step, alter, octave), ...base };
+      if (r.staccato) n.staccato = true;
+      return n;
+    });
+  },
+
+  /** The time signature figures aren't read; the most common bar length decides it. */
+  guessTime(notes, lens) {
+    const totals = [];
+    let i = 0;
+    for (const len of lens) { totals.push(notes.slice(i, i + len).reduce((a, n) => a + noteBeats(n), 0)); i += len; }
+    // The first and last bars are often a pickup and its partner; leave them out when there are enough.
+    const core = totals.length > 3 ? totals.slice(1, -1) : totals;
+    const votes = {};
+    for (const t of core) { const k = Math.round(t * 2) / 2; votes[k] = (votes[k] || 0) + 1; }
+    const top = +Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0] || 4;
+    if (top === 3) {
+      const dq = notes.filter(n => n.vexDuration === 'q' && n.dotted).length, q = notes.filter(n => n.vexDuration === 'q' && !n.dotted).length;
+      return dq > q ? { beats: 6, beatType: 8 } : { beats: 3, beatType: 4 };
+    }
+    if (top === 1.5) return { beats: 3, beatType: 8 };
+    if (top === 2 || top === 4) return { beats: top, beatType: 4 };
+    if (top === 6) return { beats: 6, beatType: 4 };
+    return { beats: 4, beatType: 4 };
+  },
+};
+
+/* =========================================================================
+   Scan page: camera or photo → (corners) → OMR.read → editor
+   ========================================================================= */
+// A scan is one or more parts (pictures of consecutive lines), joined into one piece. Each part is
+// read several times, from several camera frames or ink thresholds, and the reads vote note by note.
+const SCAN = { stage: 'start', stream: null, timer: null, photo: null, corners: null, error: null,
+  meter: null, good: 0, auto: true, inkView: false, playing: null, drag: -1,
+  parts: [], cur: 0, target: null, combined: null, progress: '', hits: [], found: null,
+  keep: true, mirror: true, mirrorAuto: true, deviceId: null, currentDevice: null, cameras: [], thumb: null, lastThumb: null, moved: true, still: 0 };
+const SCAN_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const SCAN_MAX_SIDE = 3000; // photos are scaled down to this; more pixels only slow the reading
+const SCAN_FRAMES = 5;
+const SCAN_INKS = [0.72, 0.65, 0.79];
+
+function scanStopCamera() {
+  clearInterval(SCAN.timer); SCAN.timer = null;
+  if (SCAN.stream) SCAN.stream.getTracks().forEach(t => t.stop());
+  SCAN.stream = null;
+}
+function scanBack() { return SCAN.parts.length ? 'result' : SCAN.photo ? 'crop' : 'start'; }
+function scanStop() {
+  scanStopCamera();
+  if (SCAN.stage === 'camera') SCAN.stage = scanBack();
+  if (SCAN.playing) { Sound.stopAll(); clearTimeout(SCAN.playing); SCAN.playing = null; }
+}
+
+async function scanStartCamera(target = null, keepError = false) {
+  if (!keepError) SCAN.error = null;
+  SCAN.target = target;
+  if (target != null) SCAN.lastThumb = null; // scanning the same bar again: no need to move first
+  try {
+    // A phone uses its back camera. A computer uses its own webcam: asking it for the back camera
+    // can pick a phone linked to it (Continuity Camera), held upright. Landscape is asked for
+    // outright: with only a large ideal size, some cameras pick a portrait mode.
+    const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    const tries = SCAN.deviceId ? [{ deviceId: { exact: SCAN.deviceId }, ...size }]
+      : SCAN_MOBILE ? [{ facingMode: { exact: 'environment' }, ...size }, { facingMode: 'environment', ...size }]
+      : [{ ...size, aspectRatio: { ideal: 16 / 9 } }];
+    let lastErr = null;
+    for (const video of tries) {
+      try { SCAN.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video }); break; } catch (e) { lastErr = e; if (e.name === 'NotAllowedError') break; }
+    }
+    if (!SCAN.stream) throw lastErr;
+    const track = SCAN.stream.getVideoTracks()[0], set = track.getSettings ? track.getSettings() : {};
+    SCAN.currentDevice = set.deviceId || null;
+    // A camera facing away from you shows the page the right way round; only a selfie camera
+    // (a webcam, or a phone's front camera) needs mirroring to feel natural.
+    if (SCAN.mirrorAuto) SCAN.mirror = set.facingMode !== 'environment' && !(SCAN_MOBILE && !set.facingMode && !SCAN.deviceId);
+    navigator.mediaDevices.enumerateDevices().then(list => { SCAN.cameras = list.filter(dv => dv.kind === 'videoinput'); }).catch(() => {});
+    // Close-ups need the camera to refocus as the page moves; most built-in cameras do it anyway.
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    const adv = {};
+    if ((caps.focusMode || []).includes('continuous')) adv.focusMode = 'continuous';
+    if ((caps.exposureMode || []).includes('continuous')) adv.exposureMode = 'continuous';
+    if ((caps.whiteBalanceMode || []).includes('continuous')) adv.whiteBalanceMode = 'continuous';
+    if (Object.keys(adv).length) track.applyConstraints({ advanced: [adv] }).catch(() => {});
+    if (!SCAN_MOBILE && set.width && set.height && set.height > set.width) {
+      for (const [w, hh] of [[1920, 1080], [1280, 720]]) {
+        try { await track.applyConstraints({ width: { exact: w }, height: { exact: hh } }); break; } catch (e) { /* try the next size */ }
+      }
+    }
+  } catch (e) {
+    SCAN.error = e.name === 'NotAllowedError' ? 'The camera was blocked. Allow it in the browser\'s site settings, or choose a photo instead.'
+      : `Could not start the camera: ${e.message}`;
+    renderView();
+    return;
+  }
+  scanCameraOn();
+}
+/** Moves on to the next camera, for a device with several (front and back, or a linked phone). */
+function scanSwitchCamera() {
+  const list = SCAN.cameras;
+  if (list.length < 2) return;
+  const i = list.findIndex(dv => dv.deviceId === SCAN.currentDevice);
+  SCAN.deviceId = list[(i + 1) % list.length].deviceId;
+  SCAN.mirrorAuto = true;
+  scanStopCamera();
+  scanStartCamera(SCAN.target, true);
+}
+function scanCameraOn() {
+  SCAN.stage = 'camera'; SCAN.good = 0; SCAN.meter = null; SCAN.still = 0; SCAN.thumb = null;
+  SCAN.moved = !SCAN.lastThumb;
+  renderView();
+  SCAN.timer = setInterval(scanMeter, 400);
+}
+/** A tiny grey copy of the frame, to notice the page moving. */
+function scanThumb(video) {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 36;
+  c.getContext('2d').drawImage(video, 0, 0, 64, 36);
+  return canvasGrey(c).g;
+}
+const thumbDiff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; };
+
+/** Copies the current video frame to a canvas at the camera's full resolution. */
+function scanFrame(video) {
+  const c = document.createElement('canvas');
+  c.width = video.videoWidth; c.height = video.videoHeight;
+  c.getContext('2d').drawImage(video, 0, 0);
+  return c;
+}
+function canvasGrey(c, x = 0, y = 0, w = c.width, h = c.height) {
+  return OMR.grey(c.getContext('2d', { willReadFrequently: true }).getImageData(x, y, w, h).data, w, h);
+}
+/** Mean gradient: higher is sharper. */
+function sharpness(img) {
+  const { w, h, g } = img;
+  let s = 0, n = 0;
+  for (let y = 1; y < h - 1; y += 2) for (let x = 1; x < w - 1; x += 2) {
+    const i = y * w + x;
+    s += Math.abs(g[i + 1] - g[i - 1]) + Math.abs(g[i + w] - g[i - w]); n++;
+  }
+  return s / Math.max(1, n);
+}
+
+/** Live check: are there staff lines, and are they far enough apart to read? */
+function scanMeter() {
+  const video = document.getElementById('scan-video');
+  if (!video || !video.videoWidth || SCAN.stage !== 'camera') return;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const frame = scanFrame(video);
+  // The middle of the picture is enough to judge, and keeps this quick.
+  const img = canvasGrey(frame, Math.round(vw * 0.2), Math.round(vh * 0.2), Math.round(vw * 0.6), Math.round(vh * 0.6));
+  const st = OMR.quickSpacing(img);
+  const seen = st.votes > 60 && st.d >= 5 && st.d <= 220; // close-ups of a bar can have lines 100+ px apart
+  SCAN.meter = { seen, d: st.d };
+  SCAN.good = seen && st.d >= 11 ? SCAN.good + 1 : 0;
+  // Scanning bar after bar: wait for the page to move away from the last capture, then to settle.
+  const th = scanThumb(video);
+  SCAN.still = SCAN.thumb && thumbDiff(th, SCAN.thumb) < 7 ? SCAN.still + 1 : 0; // a hand-held page never stops completely
+  SCAN.thumb = th;
+  if (!SCAN.moved && SCAN.lastThumb && thumbDiff(th, SCAN.lastThumb) > 10) SCAN.moved = true;
+  const el = document.getElementById('scan-meter');
+  if (el) {
+    el.className = 'scan-meter ' + (!seen ? '' : st.d < 9 ? 'bad' : st.d < 11 ? 'warn' : 'ok');
+    el.textContent = !seen ? 'Looking for staff lines…'
+      : st.d < 9 ? `Lines ${st.d} px apart: too small. Hold the music closer.`
+      : st.d < 11 ? `Lines ${st.d} px apart: readable, closer is better.`
+      : !SCAN.auto ? `Lines ${st.d} px apart: good.`
+      : !SCAN.moved ? 'Got it. Move on to the next bar.'
+      : `Lines ${st.d} px apart: good. Hold still… ${Math.max(1, 4 - Math.min(SCAN.good, SCAN.still))}`;
+  }
+  scanOutline(video);
+  if (SCAN.auto && SCAN.moved && SCAN.good >= 3 && SCAN.still >= 1) scanCapture();
+}
+
+/** Draws where the music was found on the live picture: a small copy of the frame is enough. */
+function scanOutline(video) {
+  const cv = document.getElementById('scan-outline');
+  if (!cv) return;
+  const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 640 / Math.max(vw, vh));
+  const small = document.createElement('canvas');
+  small.width = Math.round(vw * k); small.height = Math.round(vh * k);
+  small.getContext('2d').drawImage(video, 0, 0, small.width, small.height);
+  let found = null;
+  try { found = OMR.rectify(canvasGrey(small)); } catch (e) { /* no outline this time */ }
+  // The video is fitted inside its box (object-fit: contain), so map to where it is drawn.
+  const r = cv.getBoundingClientRect();
+  cv.width = Math.round(r.width); cv.height = Math.round(r.height);
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (!found) return;
+  const s = Math.min(cv.width / vw, cv.height / vh), ox = (cv.width - vw * s) / 2, oy = (cv.height - vh * s) / 2;
+  const P = found.corners.map(([x, y]) => [ox + x / k * s, oy + y / k * s]);
+  ctx.strokeStyle = '#3ecf6a'; ctx.lineWidth = 3; ctx.setLineDash([]);
+  ctx.beginPath(); ctx.moveTo(...P[0]); P.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.stroke();
+}
+
+/** Takes several frames over about a second. Each is read and the reads vote: a misread in one
+ *  frame (blur, glare, a shaking hand) is outvoted by the others. */
+async function scanCapture() {
+  const video = document.getElementById('scan-video');
+  if (!video || !video.videoWidth || SCAN.stage !== 'camera') return;
+  clearInterval(SCAN.timer); SCAN.timer = null;
+  const el = document.getElementById('scan-meter');
+  const frames = [];
+  let best = null, bs = -1;
+  for (let k = 0; k < SCAN_FRAMES; k++) {
+    if (el) { el.className = 'scan-meter ok'; el.textContent = `Taking picture ${k + 1} of ${SCAN_FRAMES}. Hold still…`; }
+    const f = scanFrame(video);
+    const w = f.width, h = f.height, cw = Math.round(w * 0.5), ch = Math.round(h * 0.5);
+    const s = sharpness(canvasGrey(f, (w - cw) >> 1, (h - ch) >> 1, cw, ch));
+    frames.push(f);
+    if (s > bs) { bs = s; best = f; }
+    await new Promise(r => setTimeout(r, 220));
+  }
+  SCAN.lastThumb = scanThumb(video);
+  scanStopCamera();
+  SCAN.photo = best;
+  SCAN.corners = [[0, 0], [best.width, 0], [best.width, best.height], [0, best.height]];
+  // The music is found and straightened in the sharpest frame; the others were taken a moment
+  // apart, so the same corners fit them too.
+  let found;
+  const straight = f => () => {
+    const g = canvasGrey(f);
+    if (found === undefined) {
+      found = OMR.rectify(g);
+      SCAN.found = found;
+      if (found) SCAN.corners = found.corners.map(c => c.slice());
+    }
+    return found ? OMR.warp(g, found.corners, found.w, found.h) : g;
+  };
+  SCAN.found = null;
+  scanReadAll([best, ...frames.filter(f => f !== best)].map(f => ({ img: straight(f) })), 'picture', SCAN.keep && SCAN.auto);
+}
+
+/** Reads each job, votes, and stores the result as a part (new, or replacing SCAN.target). */
+function scanReadAll(jobs, word, thenCamera = false) {
+  SCAN.stage = 'reading'; SCAN.error = null; SCAN.progress = 'Reading the music…';
+  renderView();
+  // A close-up of a later bar has no key or time signature: give it the piece's so far.
+  const first = SCAN.target === 0 || !SCAN.combined;
+  // The same goes for the position: 3rd position lasts until a numeral says otherwise.
+  const prevPart = SCAN.parts[(SCAN.target != null ? SCAN.target : SCAN.parts.length) - 1];
+  const known = first ? {} : { fifths: SCAN.combined.piece.fifths, beats: SCAN.combined.piece.beats, beatType: SCAN.combined.piece.beatType,
+    position: prevPart ? prevPart.piece.endPosition : 1 };
+  const reads = [];
+  let lastErr = null;
+  const step = k => {
+    if (k < jobs.length) {
+      SCAN.progress = jobs.length > 1 ? `Reading ${word} ${k + 1} of ${jobs.length}…` : 'Reading the music…';
+      const el = document.getElementById('scan-progress');
+      if (el) el.textContent = SCAN.progress;
+      // Let the message paint before the heavy work.
+      setTimeout(() => {
+        try { reads.push(OMR.read(jobs[k].img(), { ...known, ink: jobs[k].ink })); } catch (e) { lastErr = e; }
+        step(k + 1);
+      }, 30);
+      return;
+    }
+    try {
+      if (!reads.length) throw lastErr || new Error('Nothing could be read.');
+      const v = reads.length > 1 ? OMR.vote(reads.map(r => r.piece))
+        : { piece: reads[0].piece, unsure: [], ref: 0, refNote: reads[0].piece.notes.map((_, i) => i), n: 1 };
+      SCAN.error = null;
+      const part = { res: reads[v.ref], piece: v.piece, unsure: v.unsure, refNote: v.refNote, reads: reads.length, found: SCAN.found,
+        photo: SCAN.photo, corners: SCAN.corners.map(c => c.slice()) };
+      const before = SCAN.combined ? SCAN.combined.piece.measureLengths.length : 0, replacing = SCAN.target != null;
+      if (SCAN.target != null && SCAN.parts[SCAN.target]) { SCAN.parts[SCAN.target] = part; SCAN.cur = SCAN.target; }
+      else { SCAN.parts.push(part); SCAN.cur = SCAN.parts.length - 1; }
+      SCAN.target = null;
+      scanCombine();
+      SCAN.stage = 'result';
+      const after = SCAN.combined.piece.measureLengths.length;
+      if (thenCamera && !replacing) toast(after === before ? 'Nothing new: those bars were already scanned.'
+        : after === before + 1 ? `Added bar ${after}.` : `Added bars ${before + 1}–${after}.`);
+    } catch (e) {
+      console.error(e);
+      SCAN.error = e.message;
+      SCAN.stage = thenCamera ? scanBack() : SCAN.photo ? 'crop' : scanBack();
+      if (thenCamera) { SCAN.error = `Could not read that: ${e.message}`; SCAN.lastThumb = null; } // try the same bar again
+    }
+    if (currentView !== 'scan') return;
+    if (thenCamera) { SCAN.target = null; scanStartCamera(null, true); } else renderView();
+  };
+  step(0);
+}
+
+function scanCombine() {
+  const P = SCAN.parts;
+  SCAN.combined = !P.length ? null
+    : P.length === 1 ? { piece: P[0].piece, unsure: P[0].unsure, skipped: [0], offsets: [0], cuts: [0] }
+    : OMR.join(P);
+}
+
+async function scanOpenFile(file, target = null) {
+  if (!file) return;
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, SCAN_MAX_SIDE / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    scanStopCamera();
+    SCAN.photo = c; SCAN.target = target; SCAN.error = null;
+    const iw = c.width, ih = c.height, m = 0.04;
+    SCAN.found = OMR.rectify(canvasGrey(c));
+    SCAN.corners = SCAN.found ? SCAN.found.corners.map(p => p.slice())
+      : [[iw * m, ih * m], [iw * (1 - m), ih * m], [iw * (1 - m), ih * (1 - m)], [iw * m, ih * (1 - m)]];
+    SCAN.stage = 'crop';
+  } catch (e) { SCAN.error = `Could not open that picture: ${e.message}`; }
+  renderView();
+}
+
+function scanRotate() {
+  const src = SCAN.photo, c = document.createElement('canvas');
+  c.width = src.height; c.height = src.width;
+  const ctx = c.getContext('2d');
+  ctx.translate(c.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(src, 0, 0);
+  SCAN.photo = c;
+  SCAN.found = OMR.rectify(canvasGrey(c));
+  SCAN.corners = SCAN.found ? SCAN.found.corners.map(p => p.slice()) : [[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]];
+  renderView();
+}
+
+/** Straightens the area inside the corners and reads it at a few ink thresholds: one photo has
+ *  no second frame to vote with, but faint and heavy print fail at different thresholds. */
+function scanRead() {
+  const c = SCAN.corners;
+  let img = null;
+  const straight = () => {
+    if (img) return img;
+    const src = canvasGrey(SCAN.photo), W = SCAN.photo.width, H = SCAN.photo.height;
+    const full = c[0][0] === 0 && c[0][1] === 0 && c[2][0] === W && c[2][1] === H && c[1][1] === 0 && c[3][0] === 0;
+    const len = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+    img = full ? src : OMR.warp(src, c, Math.round((len(c[0], c[1]) + len(c[3], c[2])) / 2), Math.round((len(c[0], c[3]) + len(c[1], c[2])) / 2));
+    return img;
+  };
+  scanReadAll(SCAN_INKS.map(ink => ({ img: straight, ink })), 'pass');
+}
+
+function scanPiece() {
+  const p = SCAN.combined.piece;
+  return { ...p, bpm: settings.editorBpm, notes: p.notes.map(n => ({ ...n })), slurs: (p.slurs || []).map(x => ({ ...x })) };
+}
+function scanToEditor() {
+  const p = scanPiece();
+  if (ED && ED.dirty && ED.notes.length) toast('Your unsaved editor piece was replaced. (Saved pieces are safe in My pieces.)', 4000);
+  ED = { ...blankEditor(), title: p.title, fifths: p.fifths, beats: p.beats, beatType: p.beatType, bpm: p.bpm,
+    notes: p.notes, slurs: p.slurs, measureLengths: p.measureLengths.slice(), dirty: true };
+  saveDraft();
+  go('editor');
+}
+function scanSave() {
+  const p = scanPiece();
+  const entry = Store.addPiece({ title: p.title, composer: '', xml: notesToMusicXML(p), source: 'scan' });
+  toast(`Saved "${entry.title}" in My pieces`);
+}
+function scanListen(btn) {
+  if (SCAN.playing) { Sound.stopAll(); clearTimeout(SCAN.playing); SCAN.playing = null; btn.textContent = '▶ Listen'; return; }
+  const p = scanPiece();
+  const { totalBeats } = Sound.playNotes(p.notes, p.slurs, p.bpm, performance.now() + 80);
+  btn.textContent = '■ Stop';
+  SCAN.playing = setTimeout(() => { SCAN.playing = null; btn.textContent = '▶ Listen'; }, totalBeats * 60000 / p.bpm + 300);
+}
+/** On a phone a downloaded file is hard to get at; the clipboard can go straight into another app. */
+async function scanCopyXml() {
+  const xml = notesToMusicXML(scanPiece());
+  try {
+    await navigator.clipboard.writeText(xml);
+  } catch (e) {
+    // Older browsers, or no permission: copy through a selected text box.
+    const ta = h('textarea', { style: 'position:fixed;top:0;left:0;opacity:0' });
+    ta.value = xml;
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e2) { /* reported below */ }
+    ta.remove();
+    if (!ok) { toast('Could not copy. Use Download MusicXML instead.', 4000); return; }
+  }
+  toast('MusicXML copied. Paste it into a notation app.');
+}
+function scanStartOver() {
+  scanStop();
+  Object.assign(SCAN, { parts: [], cur: 0, combined: null, photo: null, corners: null, target: null, error: null, stage: 'start', lastThumb: null });
+  renderView();
+}
+function scanRemovePart(i) {
+  SCAN.parts.splice(i, 1);
+  SCAN.cur = Math.min(SCAN.cur, SCAN.parts.length - 1);
+  scanCombine();
+  SCAN.stage = SCAN.parts.length ? 'result' : 'start';
+  renderView();
+}
+
+/* ---------- drawing ---------- */
+function scanFit(canvas, srcW, srcH) {
+  const box = canvas.parentElement.clientWidth || 600;
+  const k = Math.min(box / srcW, (window.innerHeight * 0.65) / srcH, 1);
+  canvas.width = Math.round(srcW * k); canvas.height = Math.round(srcH * k);
+  return k;
+}
+function drawCrop() {
+  const cv = document.getElementById('scan-crop');
+  if (!cv || !SCAN.photo) return;
+  const k = scanFit(cv, SCAN.photo.width, SCAN.photo.height);
+  SCAN.cropScale = k;
+  const ctx = cv.getContext('2d');
+  ctx.drawImage(SCAN.photo, 0, 0, cv.width, cv.height);
+  const P = SCAN.corners.map(([x, y]) => [x * k, y * k]);
+  // Dim everything outside the area that will be read.
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.rect(0, 0, cv.width, cv.height);
+  ctx.moveTo(...P[0]); P.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath();
+  ctx.fill('evenodd');
+  ctx.restore();
+  ctx.strokeStyle = '#5b8dee'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(...P[0]); P.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.stroke();
+  for (const [x, y] of P) {
+    ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(91,141,238,0.35)'; ctx.fill(); ctx.stroke();
+  }
+}
+function cropPointer(e) {
+  const cv = e.currentTarget, r = cv.getBoundingClientRect(), k = SCAN.cropScale;
+  const x = (e.clientX - r.left) * (cv.width / r.width) / k, y = (e.clientY - r.top) * (cv.height / r.height) / k;
+  if (e.type === 'pointerdown') {
+    let bi = -1, bd = Infinity;
+    SCAN.corners.forEach(([cx, cy], i) => { const d = Math.hypot(cx - x, cy - y); if (d < bd) { bd = d; bi = i; } });
+    if (bd * k < 40) { SCAN.drag = bi; cv.setPointerCapture(e.pointerId); e.preventDefault(); }
+  } else if (e.type === 'pointermove' && SCAN.drag >= 0) {
+    SCAN.corners[SCAN.drag] = [clamp(x, 0, SCAN.photo.width), clamp(y, 0, SCAN.photo.height)];
+    drawCrop();
+  } else if (e.type === 'pointerup' || e.type === 'pointercancel') SCAN.drag = -1;
+}
+
+const SCAN_COLORS = { head: '#3ecf6a', hollow: '#38bdf8', rest: '#f472b6', acc: '#a78bfa', bar: '#e8b339', dot: '#fb923c',
+  header: '#94a3b8', slur: '#2dd4bf', unsure: '#e5484d', mark: '#f0abfc' };
+const MARK_WORDS = { up: 'Up-bow: start at the tip and push', down: 'Down-bow: start at the frog and pull',
+  III: '3rd position from here', I: 'Back to 1st position from here' };
+const DUR_WORDS = { w: 'whole note', h: 'half note', q: 'quarter note', 8: 'eighth note', 16: '16th note', 32: '32nd note' };
+const REST_WORDS = { w: 'whole rest', h: 'half rest', q: 'quarter rest', 8: 'eighth rest', 16: '16th rest', 32: '32nd rest' };
+const ACC_WORDS = { 1: 'sharp', '-1': 'flat', 0: 'natural' };
+
+/** Bar number (from 1) of each note in the joined piece. */
+function scanBarOf(p) {
+  const out = [];
+  p.measureLengths.forEach((len, bi) => { for (let i = 0; i < len; i++) out.push(bi + 1); });
+  return out;
+}
+/** Describes note k of the shown part's reference read as it ended up in the joined piece. */
+function scanNoteText(part, k, cut, offset, barOf) {
+  const local = part.refNote[k];
+  if (local == null) return 'Not used: most pictures saw no note here.';
+  if (local < cut) return 'Also in the part before; counted there.';
+  const gi = local + offset, n = SCAN.combined.piece.notes[gi];
+  if (!n) return '';
+  const what = n.isRest ? REST_WORDS[n.vexDuration] || 'rest'
+    : `${spelled(n)}, ${DUR_WORDS[n.vexDuration] || n.vexDuration}${n.dotted ? ', dotted' : ''}${n.staccato ? ', staccato' : ''}` +
+      `${n.bow ? `, ${n.bow}-bow` : ''}${n.position === 3 ? ', 3rd position' : ''}`;
+  const unsure = SCAN.combined.unsure.includes(gi) ? ' · The pictures disagreed here; check it.' : '';
+  return `Note ${gi + 1} in bar ${barOf[gi]}: ${what}.${unsure}`;
+}
+
+function drawScanResult() {
+  const part = SCAN.parts[SCAN.cur], cv = document.getElementById('scan-seen');
+  if (!part || !cv) return;
+  const res = part.res, I = res.img, k = scanFit(cv, I.w, I.h);
+  SCAN.seenScale = k;
+  // Draw at full size off screen, then scale down.
+  const off = document.createElement('canvas');
+  off.width = I.w; off.height = I.h;
+  const octx = off.getContext('2d'), id = octx.createImageData(I.w, I.h);
+  const src = SCAN.inkView ? res.dbg.s : null;
+  for (let i = 0, j = 0; i < I.w * I.h; i++, j += 4) {
+    const v = src ? (src[i] ? 20 : 255) : I.g[i];
+    id.data[j] = id.data[j + 1] = id.data[j + 2] = v; id.data[j + 3] = 255;
+  }
+  octx.putImageData(id, 0, 0);
+  const ctx = cv.getContext('2d');
+  ctx.drawImage(off, 0, 0, cv.width, cv.height);
+  ctx.save(); ctx.scale(k, k);
+  ctx.lineWidth = Math.max(1.5, 1.5 / k);
+  const C = SCAN.combined, cut = C.cuts[SCAN.cur] || 0, offset = C.offsets[SCAN.cur] || 0, barOf = scanBarOf(C.piece);
+  const hits = SCAN.hits = [];
+  const mark = (x0, y0, x1, y1, col, text, dashed) => {
+    ctx.strokeStyle = col; ctx.setLineDash(dashed ? [6, 4] : []);
+    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    if (text) hits.push({ box: [x0, y0, x1, y1], text });
+  };
+  const globalOf = idx => { const l = part.refNote[idx]; return l == null || l < cut ? null : l + offset; };
+  for (const st of res.staves) {
+    ctx.strokeStyle = 'rgba(229,72,77,0.5)';
+    for (let i = 0; i < 5; i++) { ctx.beginPath(); for (let x = st.left; x <= st.right; x += 8) ctx.lineTo(x, OMR.lineY(st, i, x)); ctx.stroke(); }
+  }
+  ctx.font = `bold ${OMR_D * 0.8}px sans-serif`;
+  for (const hd of res.heads) {
+    const gi = globalOf(hd.noteIndex), unsure = gi != null && C.unsure.includes(gi);
+    const col = unsure ? SCAN_COLORS.unsure : hd.hollow ? SCAN_COLORS.hollow : SCAN_COLORS.head;
+    mark(...hd.box, col, scanNoteText(part, hd.noteIndex, cut, offset, barOf), gi == null);
+    const n = gi != null && C.piece.notes[gi];
+    if (n && !n.isRest) {
+      ctx.fillStyle = col;
+      ctx.fillText(spelled(n), hd.box[0], hd.stem === 1 ? hd.box[1] - 4 : hd.box[3] + OMR_D * 0.8);
+    }
+  }
+  for (const e of res.cut || []) {
+    const bx = e.type === 'head' ? e.hd.box : [e.r.c.x0, e.r.c.y0, e.r.c.x1, e.r.c.y1];
+    mark(...bx, SCAN_COLORS.header, 'Not used: its bar is cut off by the edge of the picture. It is read with the scan of its own bar.', true);
+  }
+  for (const r of res.rests) {
+    const gi = globalOf(r.noteIndex);
+    mark(r.c.x0, r.c.y0, r.c.x1, r.c.y1, gi != null && C.unsure.includes(gi) ? SCAN_COLORS.unsure : SCAN_COLORS.rest, scanNoteText(part, r.noteIndex, cut, offset, barOf), gi == null);
+  }
+  for (const a of res.accs) mark(a.c.x0, a.c.y0, a.c.x1, a.c.y1, SCAN_COLORS.acc, `${ACC_WORDS[a.acc] || 'Accidental'} on the next note, until the bar line`.replace(/^./, m => m.toUpperCase()));
+  for (const d of res.dots) mark(d.c.x0 - 1, d.c.y0 - 1, d.c.x1 + 1, d.c.y1 + 1, SCAN_COLORS.dot,
+    d.kind === 'stacc' ? 'Staccato: play the note short' : 'Dot: the note lasts half as long again');
+  for (const b of res.bars) mark(b.x - 2, OMR.lineY(b.st, 0, b.x), b.x + 2, OMR.lineY(b.st, 4, b.x), SCAN_COLORS.bar, 'Bar line');
+  for (const cl of res.clefs) mark(cl.c.x0, cl.c.y0, cl.c.x1, cl.c.y1, SCAN_COLORS.header, 'Clef (treble). Not read as notes.', true);
+  const nk = Math.abs(C.piece.fifths);
+  for (const ks of res.keys) mark(ks.c.x0, ks.c.y0, ks.c.x1, ks.c.y1, SCAN_COLORS.header,
+    `Key signature: ${pretty(keyName(C.piece.fifths))} major${nk ? ` (${nk} ${C.piece.fifths > 0 ? 'sharp' : 'flat'}${nk === 1 ? '' : 's'})` : ''}. Applies to every line.`);
+  if (res.time) for (const c of res.time) mark(c.x0, c.y0, c.x1, c.y1, SCAN_COLORS.header, `Time signature: ${C.piece.beats}/${C.piece.beatType}`);
+  for (const m of res.marks || []) mark(m.box[0] - 2, m.box[1] - 2, m.box[2] + 2, m.box[3] + 2, SCAN_COLORS.mark, MARK_WORDS[m.kind]);
+  for (const sl of res.slurs) {
+    const a = globalOf(sl.start), b = globalOf(sl.stop);
+    mark(...sl.box, SCAN_COLORS.slur, a != null && b != null ? `Slur from note ${a + 1} to note ${b + 1}: play them in one bow` : 'Slur', true);
+  }
+  ctx.restore();
+}
+/** Hover (or tap) a marking to see what it was read as. The smallest box under the pointer wins. */
+function scanHover(e) {
+  const cv = e.currentTarget, tip = document.getElementById('scan-tip');
+  if (!tip) return;
+  if (e.type === 'pointerleave') { tip.hidden = true; return; }
+  const r = cv.getBoundingClientRect(), k = SCAN.seenScale || 1;
+  const x = (e.clientX - r.left) * (cv.width / r.width) / k, y = (e.clientY - r.top) * (cv.height / r.height) / k, pad = 4 / k;
+  let best = null, ba = Infinity;
+  for (const hit of SCAN.hits) {
+    const [x0, y0, x1, y1] = hit.box;
+    if (x < x0 - pad || x > x1 + pad || y < y0 - pad || y > y1 + pad) continue;
+    const a = (x1 - x0) * (y1 - y0);
+    if (a < ba) { ba = a; best = hit; }
+  }
+  if (!best) { tip.hidden = true; cv.style.cursor = ''; return; }
+  cv.style.cursor = 'help';
+  tip.textContent = best.text;
+  tip.hidden = false;
+  const wrap = cv.parentElement.getBoundingClientRect();
+  const left = clamp(e.clientX - wrap.left + 14, 0, Math.max(0, wrap.width - tip.offsetWidth));
+  const top = e.clientY - wrap.top + 18 + tip.offsetHeight > wrap.height ? e.clientY - wrap.top - tip.offsetHeight - 10 : e.clientY - wrap.top + 18;
+  tip.style.left = `${left}px`; tip.style.top = `${top}px`;
+}
+function drawScanScore() {
+  const wrap = document.getElementById('scanscore');
+  if (!wrap || !SCAN.combined || !window.Vex) return;
+  const p = scanPiece(), unsure = new Set(SCAN.combined.unsure);
+  try {
+    renderScore(wrap, wrap.querySelector('.host'), { notes: p.notes, piece: p, measureLengths: p.measureLengths, slurs: p.slurs,
+      lineStarts: p.lineStarts, states: p.notes.map((n, i) => unsure.has(i) ? 'missed' : null), finalBar: true });
+  } catch (e) { console.error(e); wrap.querySelector('.host').innerHTML = `<p class="empty">Could not draw: ${e.message}</p>`; }
+}
+function drawScan() {
+  if (SCAN.stage === 'camera') {
+    const v = document.getElementById('scan-video');
+    if (v && SCAN.stream && v.srcObject !== SCAN.stream) { v.srcObject = SCAN.stream; v.play().catch(() => {}); }
+    drawScanScore();
+  }
+  if (SCAN.stage === 'crop') drawCrop();
+  if (SCAN.stage === 'result') { drawScanScore(); drawScanResult(); }
+}
+
+function scanView() {
+  const fileIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: e => { scanOpenFile(e.target.files[0]); e.target.value = ''; } });
+  const err = SCAN.error ? h('p', { class: 'scan-error' }, SCAN.error) : null;
+  const more = SCAN.parts.length > 0;
+  const root = h('div');
+  const intro = h('div', { class: 'card' },
+    h('h2', {}, 'Scan sheet music'),
+    h('p', { class: 'muted small', style: 'margin-top:0' },
+      'Hold printed music up to the camera, or choose a photo. Treble clef, one melody. The music is found and straightened by itself; a green frame shows what was found. Scan a bar or two at a time, close up: ',
+      'each scan is added to the end, and bars scanned twice are only counted once. The result opens in the Editor so you can fix what was misread.'),
+    err,
+    SCAN.stage === 'start' || SCAN.stage === 'crop' || SCAN.stage === 'result'
+      ? h('div', { class: 'row' },
+        h('button', { class: 'primary', onclick: () => scanStartCamera() }, more ? '📷 Scan the next bars' : '📷 Start camera'),
+        h('button', { onclick: () => fileIn.click() }, more ? '🖼 Add a photo…' : '🖼 Choose a photo…'), fileIn,
+        more ? h('span', { class: 'spacer' }) : null,
+        more ? armedButton('Start over', 'Throw away all scanned parts?', scanStartOver) : null) : null);
+  root.append(intro);
+
+  if (SCAN.stage === 'camera') {
+    const n = SCAN.target != null ? SCAN.target + 1 : SCAN.parts.length + 1;
+    root.append(h('div', { class: 'card' },
+      n > 1 ? h('p', { class: 'small', style: 'margin-top:0' }, `Scan ${n}: show the bars after the ones you scanned (${SCAN.combined.piece.measureLengths.length} so far). Overlapping is fine.`)
+        : h('p', { class: 'small', style: 'margin-top:0' }, 'Start with the first bar, with the clef and key signature in the picture.'),
+      h('div', { class: 'scan-live' + (SCAN.mirror ? ' mirror' : '') }, h('video', { id: 'scan-video', autoplay: true, playsinline: true, muted: true }), h('canvas', { id: 'scan-outline' })),
+      h('div', { class: 'scan-meter', id: 'scan-meter' }, 'Starting the camera…'),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { class: 'primary', onclick: scanCapture, title: 'Space' }, '● Capture'),
+        h('label', { class: 'row small' }, h('input', { type: 'checkbox', checked: SCAN.auto, onchange: e => { SCAN.auto = e.target.checked; SCAN.good = 0; } }),
+          'Capture by itself when the lines are sharp'),
+        h('label', { class: 'row small' }, h('input', { type: 'checkbox', checked: SCAN.keep, onchange: e => { SCAN.keep = e.target.checked; } }),
+          'Then go on to the next bar'),
+        h('label', { class: 'row small' }, h('input', { type: 'checkbox', checked: SCAN.mirror, onchange: e => { SCAN.mirror = e.target.checked; SCAN.mirrorAuto = false; document.querySelector('.scan-live').classList.toggle('mirror', SCAN.mirror); } }),
+          'Mirror the preview'),
+        SCAN.cameras.length > 1 ? h('button', { onclick: scanSwitchCamera }, '🔄 Switch camera') : null,
+        h('span', { class: 'spacer' }),
+        h('button', { class: more ? 'primary' : '', onclick: () => { scanStopCamera(); SCAN.stage = scanBack(); renderView(); } }, more ? `Done (${SCAN.combined.piece.measureLengths.length} bars)` : 'Cancel')),
+      h('p', { class: 'muted small', style: 'margin:8px 0 0' },
+        'Closer is better: one or two bars filling the picture read far better than a whole line. Include the bar lines on both sides; ',
+        `bars cut by the edge are left out. Hold still for about a second while ${SCAN_FRAMES} pictures are taken and compared. `,
+        'Staff lines need to be at least 11 pixels apart. ', h('kbd', {}, 'Space'), ' captures. The mirroring is only on screen; pictures are read the right way round.'),
+      more ? h('div', { class: 'score-wrap', id: 'scanscore', style: 'margin-top:12px;max-height:35vh' }, h('div', { class: 'host' })) : null));
+  }
+  if (SCAN.stage === 'crop') {
+    root.append(h('div', { class: 'card' },
+      h('p', { class: 'small', style: 'margin-top:0' }, SCAN.found
+        ? `Found ${SCAN.found.staves} line${SCAN.found.staves === 1 ? '' : 's'} of music${Math.abs(SCAN.found.angle) >= 1 ? `, turned ${Math.round(Math.abs(SCAN.found.angle))}°` : ''}. Drag the corners if they are not around the music; everything inside is straightened and read.`
+        : 'No staff lines found automatically. Drag the four corners to the edges of the music; everything inside is straightened and read.'),
+      h('div', { class: 'scan-crop-wrap' }, h('canvas', { id: 'scan-crop', onpointerdown: cropPointer, onpointermove: cropPointer, onpointerup: cropPointer, onpointercancel: cropPointer })),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { class: 'primary', onclick: scanRead }, '♪ Read the music'),
+        h('button', { onclick: () => { const w = SCAN.photo.width, hh = SCAN.photo.height; SCAN.corners = [[0, 0], [w, 0], [w, hh], [0, hh]]; drawCrop(); } }, 'Whole picture'),
+        h('button', { onclick: () => { SCAN.found = OMR.rectify(canvasGrey(SCAN.photo)); if (SCAN.found) SCAN.corners = SCAN.found.corners.map(p => p.slice()); renderView(); } }, 'Find the music'),
+        h('button', { onclick: scanRotate }, '↻ Rotate'),
+        h('span', { class: 'spacer' }),
+        more ? h('button', { onclick: () => { SCAN.target = null; SCAN.stage = 'result'; renderView(); } }, 'Cancel') : null)));
+  }
+  if (SCAN.stage === 'reading') root.append(h('div', { class: 'card' }, h('p', { class: 'rec-status', id: 'scan-progress' }, SCAN.progress)));
+  if (SCAN.stage === 'result' && SCAN.combined) {
+    const C = SCAN.combined, p = C.piece, part = SCAN.parts[SCAN.cur], res = part.res;
+    const notes = p.notes.filter(n => !n.isRest).length, rests = p.notes.length - notes;
+    const lines = SCAN.parts.reduce((t, q) => t + q.res.staves.length, 0);
+    const skipped = C.skipped.reduce((a, b) => a + b, 0);
+    const warnings = [...new Set(SCAN.parts.flatMap(q => q.res.warnings))];
+    if (C.unsure.length) warnings.unshift(`The pictures disagreed on ${C.unsure.length} note${C.unsure.length === 1 ? '' : 's'}, shown in red. Check ${C.unsure.length === 1 ? 'it' : 'them'} against the sheet.`);
+    const listenBtn = h('button', { onclick: e => scanListen(e.currentTarget) }, SCAN.playing ? '■ Stop' : '▶ Listen');
+    root.append(h('div', { class: 'card' },
+      h('h3', {}, `Found ${notes} note${notes === 1 ? '' : 's'}${rests ? ` and ${rests} rest${rests === 1 ? '' : 's'}` : ''} in ${p.measureLengths.length} bar${p.measureLengths.length === 1 ? '' : 's'}`),
+      h('p', { class: 'muted small', style: 'margin-top:0' },
+        `${lines} line${lines === 1 ? '' : 's'} of music${SCAN.parts.length > 1 ? ` from ${SCAN.parts.length} scans` : ''}`,
+        skipped ? ` (${skipped} repeated bar${skipped === 1 ? '' : 's'} left out)` : '',
+        ` · ${pretty(keyName(p.fifths))} major · ${p.beats}/${p.beatType}${SCAN.parts.some(q => q.res.time) ? '' : ' (guessed)'}`),
+      warnings.length ? h('ul', { class: 'scan-warn small' }, warnings.map(w => h('li', {}, w))) : null,
+      h('div', { class: 'row' },
+        h('button', { class: 'primary', onclick: scanToEditor }, '✎ Open in the Editor'),
+        h('button', { onclick: scanSave }, 'Save to My pieces'),
+        listenBtn,
+        h('button', { onclick: () => downloadText(notesToMusicXML(scanPiece()), 'scanned_piece.musicxml', 'application/vnd.recordare.musicxml+xml') }, 'Download MusicXML'),
+        h('button', { onclick: scanCopyXml }, '📋 Copy MusicXML')),
+      h('div', { class: 'score-wrap', id: 'scanscore', style: 'margin-top:12px;max-height:50vh' }, h('div', { class: 'host' }))));
+    root.append(h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h3', { style: 'margin:0' }, 'What the scanner saw'), h('span', { class: 'spacer' }),
+        h('label', { class: 'row small' }, h('input', { type: 'checkbox', checked: SCAN.inkView, onchange: e => { SCAN.inkView = e.target.checked; drawScanResult(); } }), 'Show ink without staff lines')),
+      SCAN.parts.length > 1 ? h('div', { class: 'scan-parts small' }, 'Scan:',
+        SCAN.parts.map((q, i) => h('button', { class: i === SCAN.cur ? 'primary' : '', onclick: () => { SCAN.cur = i; renderView(); } }, `${i + 1}`))) : null,
+      h('p', { class: 'muted small' },
+        part.found ? `Found and straightened${Math.abs(part.found.angle) >= 1 ? ` (turned ${Math.round(Math.abs(part.found.angle))}°)` : ''}. ` : '',
+        `Read ${part.reads} time${part.reads === 1 ? '' : 's'} and compared. Point at a box to see what it was read as.`),
+      h('p', { class: 'small scan-legend' },
+        ...[['head', 'notes'], ['hollow', 'half and whole notes'], ['rest', 'rests'], ['acc', 'sharps, flats, naturals'], ['dot', 'dots'],
+          ['bar', 'bar lines'], ['slur', 'slurs'], ['mark', 'bow marks, III and I'], ['header', 'clef, key, time'], ['unsure', 'pictures disagreed']]
+          .map(([k, t]) => h('span', {}, h('i', { style: `background:${SCAN_COLORS[k]}` }), t))),
+      h('div', { class: 'scan-crop-wrap' },
+        h('canvas', { id: 'scan-seen', onpointermove: scanHover, onpointerdown: scanHover, onpointerleave: scanHover }),
+        h('div', { class: 'scan-tip', id: 'scan-tip', hidden: true })),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { onclick: () => scanStartCamera(SCAN.cur) }, '📷 Scan this part again'),
+        h('button', { onclick: () => { SCAN.target = SCAN.cur; SCAN.photo = part.photo; SCAN.corners = part.corners.map(c => c.slice()); SCAN.stage = 'crop'; renderView(); } }, 'Adjust corners'),
+        SCAN.parts.length > 1 ? h('button', { onclick: () => scanRemovePart(SCAN.cur) }, 'Remove this part') : null,
+        h('span', { class: 'spacer' }),
+        h('button', { title: 'Saves the picture this scan was read from, for checking a misread later', onclick: () => {
+          part.photo.toBlob(blob => { const a = h('a', { href: URL.createObjectURL(blob), download: `scan-${SCAN.cur + 1}.png` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }, 'image/png');
+        } }, 'Save this picture'))));
+  }
+  return root;
+}
+
+/* =========================================================================
    Views and routing. The hash names the page, so reload and Back land in the same place:
-     #home #tuner #strings #editor #theory #settings #drill/<track>/<piece>
+     #home #tuner #strings #record #editor #scan #theory #settings #drill/<track>/<piece>
    ========================================================================= */
 let currentView = 'home';
 const MIC_VIEWS = ['drill', 'tuner', 'strings', 'record'];
@@ -2714,6 +4988,7 @@ function renderView() {
   else if (currentView === 'strings') view.append(stringsView());
   else if (currentView === 'record') { view.append(recordView()); drawTakeWave(); }
   else if (currentView === 'editor') { view.append(editorView()); drawEditor(); }
+  else if (currentView === 'scan') { view.append(scanView()); drawScan(); }
   else if (currentView === 'theory') view.append(theoryView());
   else if (currentView === 'settings') view.append(settingsView());
   Scoring.paint();
@@ -2725,6 +5000,7 @@ function go(v) {
   if (v !== 'drill') { stopRun(); D = null; }
   // The recorder hangs off the microphone, which other pages keep running.
   if (v !== 'record') REC.stop();
+  if (v !== 'scan') scanStop();
   if (!MIC_VIEWS.includes(v)) Mic.stop();
   if (ED && ED.playing) { Sound.stopAll(); clearTimeout(ED.playing); ED.playing = null; }
   Live.handler = v === 'tuner' ? tunerHandler : v === 'strings' ? stringsHandler : v === 'record' ? recordHandler : null;
@@ -2754,7 +5030,7 @@ function openRoute() {
     const idx = track ? track.levels.findIndex(l => l.id === decodeURIComponent(raw)) : -1;
     if (idx >= 0) { session = null; return openLevel(trackId, idx); }
   }
-  go(['tuner', 'strings', 'record', 'editor', 'theory', 'settings'].includes(view) ? view : 'home');
+  go(['tuner', 'strings', 'record', 'editor', 'scan', 'theory', 'settings'].includes(view) ? view : 'home');
 }
 
 /* =========================================================================
@@ -2763,6 +5039,10 @@ function openRoute() {
 function onKeyDown(e) {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && !(e.target.type === 'range' || e.target.type === 'checkbox')) return;
+  if (currentView === 'scan') {
+    if (e.key === ' ' && SCAN.stage === 'camera') { e.preventDefault(); scanCapture(); }
+    return;
+  }
   if (currentView === 'editor' && ED) {
     // A button keeps focus after a click; let Space go to the editor, not click it again.
     if (e.key === ' ' && e.target.tagName === 'BUTTON') e.target.blur();
@@ -2808,7 +5088,7 @@ function boot() {
   window.addEventListener('resize', () => {
     Halo.resize();
     clearTimeout(resizeT);
-    resizeT = setTimeout(() => { if (currentView === 'drill') drawScore(); if (currentView === 'editor') drawEditor(); }, 120);
+    resizeT = setTimeout(() => { if (currentView === 'drill') drawScore(); if (currentView === 'editor') drawEditor(); if (currentView === 'scan') drawScan(); }, 120);
   });
   document.addEventListener('pointerdown', () => Sound.ctx(), { once: true });
   document.addEventListener('visibilitychange', () => { Live.resetSmoothing(); if (Mic.on) Mic.lastT = null; Wake.update(); });
