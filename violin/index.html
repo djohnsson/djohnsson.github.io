@@ -1333,12 +1333,16 @@ function barsOf(notes, measureLengths, barBeats) {
 function renderScore(wrap, host, o) {
   const VF = Vex.Flow;
   const p = o.piece;
-  const LW = Math.max(300, Math.floor(wrap.clientWidth) - 2);
+  // On a phone, full-size notation fits one bar per line. Laying out on a wider page and
+  // shrinking it keeps two or three bars per line, still large enough to read.
+  const boxW = Math.max(260, Math.floor(wrap.clientWidth) - 2);
+  const k = clamp(boxW / 600, 0.7, 1);
+  const LW = Math.floor(boxW / k);
   const keySig = keyName(p.fifths || 0), timeSig = `${p.beats || 4}/${p.beatType || 4}`, clef = p.clef || 'treble';
   const keyMap = keyAccidentalMap(p.fifths || 0);
   const header = 45 + Math.abs(p.fifths || 0) * 11;
   const bars = barsOf(o.notes, o.measureLengths, barBeatsOf(p));
-  const lay = { vexNotes: [], lineOf: [], lines: [], LW, scale: 1 };
+  const lay = { vexNotes: [], lineOf: [], lines: [], LW, scale: k };
 
   const minW = b => {
     const accs = b.notes.filter(n => !n.isRest && (n.alter || 0) !== (keyMap[n.step] || 0)).length;
@@ -1462,8 +1466,8 @@ function renderScore(wrap, host, o) {
   const svg = host.querySelector('svg');
   if (svg) {
     svg.setAttribute('viewBox', `0 0 ${LW} ${H}`);
-    svg.style.width = LW + 'px';
-    svg.style.height = H + 'px';
+    svg.style.width = Math.round(LW * k) + 'px';
+    svg.style.height = Math.round(H * k) + 'px';
   }
   return lay;
 }
@@ -1763,9 +1767,10 @@ function showLine(cents, state) {
   if (!ys || !ys.length || !L) return hideLine();
   const far = Math.abs(cents) >= FAR_CENTS;
   const off = -(clamp(cents, -60, 60) / 60) * L.spacing * 1.6; // sharp = above the note
-  el.style.top = (ys[0] + off) + 'px';
-  el.style.left = L.x0 + 'px';
-  el.style.width = (L.x1 - L.x0) + 'px';
+  const k = lay.scale || 1; // layout units to screen pixels
+  el.style.top = ((ys[0] + off) * k) + 'px';
+  el.style.left = (L.x0 * k) + 'px';
+  el.style.width = ((L.x1 - L.x0) * k) + 'px';
   el.className = 'pitch-line show ' + (far ? 'far' : state);
   el.firstChild.textContent = far ? noteLabel(Math.round(midiFloatOf(Live.freq))) + (cents > 0 ? ' ↑' : ' ↓') : '';
 }
@@ -1795,7 +1800,7 @@ function drawScore() {
   if (li !== D.lastLine) {
     D.lastLine = li;
     const L = D.layout.lines[li];
-    if (L) wrap.scrollTo({ top: Math.max(0, L.y - 4), behavior: 'smooth' });
+    if (L) wrap.scrollTo({ top: Math.max(0, (L.y - 4) * (D.layout.scale || 1)), behavior: 'smooth' });
   }
 }
 
@@ -2401,7 +2406,7 @@ function pitchAtPointer(e) {
   const svg = wrap && wrap.querySelector('svg');
   if (!svg || !ED.layout || !ED.layout.lines.length) return null;
   const rect = svg.getBoundingClientRect();
-  const y = e.clientY - rect.top;
+  const y = (e.clientY - rect.top) / (ED.layout.scale || 1);
   let g = null, best = Infinity;
   for (const L of ED.layout.lines) { const d = Math.abs(y - (L.top + 2 * L.spacing)); if (d < best) { best = d; g = L; } }
   const half = g.spacing / 2;
@@ -2414,7 +2419,7 @@ function pitchAtPointer(e) {
   let p = at(d);
   while (p.midi < ED_MIN_MIDI) p = at(++d);
   while (p.midi > ED_MAX_MIDI) p = at(--d);
-  return { pitch: p, y: g.top + (TREBLE_TOP_DIATONIC - d) * half, rect };
+  return { pitch: p, y: (g.top + (TREBLE_TOP_DIATONIC - d) * half) * (ED.layout.scale || 1), rect };
 }
 
 /* ---------- Whole-piece changes ---------- */
@@ -2828,9 +2833,20 @@ const OMR = {
   binarize(img, win, ink = 0.72) {
     const { w, h, g } = img, blk = Math.max(2, Math.round(win / 8));
     const sw = Math.ceil(w / blk), sh = Math.ceil(h / blk), small = new Float32Array(sw * sh);
+    // The paper's brightness is the brightest nearby. On a noisy picture (a webcam in dim light) the
+    // brightest single pixels are well above the paper and paper grain would count as ink, so there
+    // the picture is averaged over 3x3 pixels first, which also stops grain specks becoming ink. A
+    // clean picture keeps single pixels: averaging would darken the paper between close lines.
+    let v = g;
+    if (OMR.noise(img) > 7) {
+      const row = new Float32Array(w * h), avg = new Float32Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; row[i] = (g[x > 0 ? i - 1 : i] + g[i] + g[x < w - 1 ? i + 1 : i]) / 3; }
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; avg[i] = (row[y > 0 ? i - w : i] + row[i] + row[y < h - 1 ? i + w : i]) / 3; }
+      v = avg;
+    }
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = ((y / blk) | 0) * sw + ((x / blk) | 0);
-      if (g[y * w + x] > small[i]) small[i] = g[y * w + x];
+      const k = ((y / blk) | 0) * sw + ((x / blk) | 0);
+      if (v[y * w + x] > small[k]) small[k] = v[y * w + x];
     }
     const r = Math.max(1, Math.ceil(win / 2 / blk));
     const pass = (src, horiz, op) => {
@@ -2856,10 +2872,24 @@ const OMR = {
         let paper;
         if (sw < 2 || sh < 2) paper = bg[0];
         else { const i = y0 * sw + x0; paper = (bg[i] * (1 - tx) + bg[i + 1] * tx) * (1 - ty) + (bg[i + sw] * (1 - tx) + bg[i + sw + 1] * tx) * ty; }
-        b[y * w + x] = g[y * w + x] < paper * ink ? 1 : 0;
+        b[y * w + x] = v[y * w + x] < paper * ink ? 1 : 0;
       }
     }
     return b;
+  },
+
+  /** Pixel noise (standard deviation, grey levels), from the median difference between neighbours:
+   *  edges are few, so the median is set by the grain. Remembered per picture. */
+  noise(img) {
+    if (img.noise != null) return img.noise;
+    const { w, h, g } = img, hist = new Uint32Array(256), step = Math.max(1, Math.floor(w * h / 200000));
+    let n = 0;
+    for (let i = 0; i < w * h - 1; i += step) { if ((i % w) === w - 1) continue; hist[Math.abs(g[i] - g[i + 1])]++; n++; }
+    let c = 0, med = 0;
+    while (med < 255 && (c += hist[med]) < n / 2) med++;
+    // The difference of two noisy pixels has a median of about 0.95 times the noise.
+    img.noise = med / 0.95;
+    return img.noise;
   },
 
   /** Staff line thickness and distance from vertical run lengths: the most common ink run and gap. */
@@ -3543,6 +3573,15 @@ const OMR = {
           if (c1) ts = [c1];
         }
         if (!ts) { const c1 = cand.find(c => c.H <= D * 2.8 && c.W >= D * 1.2 && Math.abs(c.cy - mid) < D * 0.6); if (c1) ts = [c1]; }
+        if (!ts) { // a C broken into pieces by removing the lines (a small picture): their box is C-sized
+          const near = compsOf.get(st).filter(c => !noteComps.has(c.id) && !headLabels.has(c.id) && c.x0 > headerEnd - 2 && c.x0 < headerEnd + D * 2.5 && c.H <= D * 2.9);
+          let grp = [];
+          for (const c of near.sort((p, q) => p.x0 - q.x0)) if (!grp.length || c.x0 <= Math.max(...grp.map(g => g.x1)) + D * 0.4) grp.push(c); else break;
+          if (grp.length >= 2) {
+            const x0 = Math.min(...grp.map(c => c.x0)), x1 = Math.max(...grp.map(c => c.x1)), y0 = Math.min(...grp.map(c => c.y0)), y1 = Math.max(...grp.map(c => c.y1));
+            if (x1 - x0 >= D * 1.1 && x1 - x0 <= D * 2.4 && y1 - y0 >= D * 1.6 && y1 - y0 <= D * 2.8 && Math.abs((y0 + y1) / 2 - mid) < D * 0.6) ts = grp;
+          }
+        }
         if (ts) {
           headerEnd = Math.max(...ts.map(c => c.x1));
           for (const c of ts) if (symOf.has(c)) symOf.get(c).used = 'time';
@@ -4350,7 +4389,9 @@ const SCAN = { stage: 'start', stream: null, timer: null, photo: null, corners: 
 const SCAN_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const SCAN_MAX_SIDE = 3000; // photos are scaled down to this; more pixels only slow the reading
 const SCAN_FRAMES = 5;
-const SCAN_INKS = [0.72, 0.65, 0.79];
+// Darker than this share of the paper's brightness counts as ink. Tuned on noisy synthetic frames
+// and real printed pages; reads at nearby levels fail in different places, so their vote is better.
+const SCAN_INKS = [0.74, 0.71, 0.77];
 
 function scanStopCamera() {
   clearInterval(SCAN.timer); SCAN.timer = null;
@@ -4541,7 +4582,7 @@ async function scanCapture() {
     return found ? OMR.warp(g, found.corners, found.w, found.h) : g;
   };
   SCAN.found = null;
-  scanReadAll([best, ...frames.filter(f => f !== best)].map(f => ({ img: straight(f) })), 'picture', SCAN.keep && SCAN.auto);
+  scanReadAll([best, ...frames.filter(f => f !== best)].map((f, k) => ({ img: straight(f), ink: SCAN_INKS[k % SCAN_INKS.length] })), 'picture', SCAN.keep && SCAN.auto);
 }
 
 /** Reads each job, votes, and stores the result as a part (new, or replacing SCAN.target). */
