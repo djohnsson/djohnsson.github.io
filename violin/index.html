@@ -819,9 +819,28 @@ async function importFiles(files) {
 const Sound = {
   _ctx: null, nodes: [],
   ctx() {
-    if (!this._ctx) this._ctx = new (window.AudioContext || window.webkitAudioContext)();
-    if (this._ctx.state === 'suspended') this._ctx.resume();
+    if (!this._ctx) {
+      // iPhones treat web audio as background sound that the ring/silent switch mutes. Asking for
+      // "playback" makes it play like a music app (Safari 17+). Starting with "play-and-record"
+      // would also work but sends the sound to the earpiece, so the microphone code doesn't set it.
+      try { if (navigator.audioSession && navigator.audioSession.type === 'auto') navigator.audioSession.type = 'playback'; } catch (e) { /* not supported */ }
+      this._ctx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    // iOS also leaves a context "interrupted" (after a call, the camera, or switching apps).
+    if (this._ctx.state !== 'running') this._ctx.resume().catch(() => {});
     return this._ctx;
+  },
+  /** Older iPhones: playing a silent media element during a tap moves the page into the music
+   *  category, so the silent switch no longer mutes the web audio that follows. */
+  unlock() {
+    this.ctx();
+    if (this._unlocked) return;
+    this._unlocked = true;
+    try {
+      const a = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
+      a.setAttribute('playsinline', ''); a.volume = 0;
+      a.play().catch(() => {});
+    } catch (e) { /* not needed where it fails */ }
   },
   /** AudioContext time for a performance.now() time. */
   at(tPerf) { const c = this.ctx(); return Math.max(c.currentTime, c.currentTime + (tPerf - performance.now()) / 1000); },
@@ -5090,7 +5109,9 @@ function boot() {
     clearTimeout(resizeT);
     resizeT = setTimeout(() => { if (currentView === 'drill') drawScore(); if (currentView === 'editor') drawEditor(); if (currentView === 'scan') drawScan(); }, 120);
   });
-  document.addEventListener('pointerdown', () => Sound.ctx(), { once: true });
+  // Every tap: a context interrupted since the last one is resumed inside a user gesture.
+  document.addEventListener('pointerdown', () => Sound.unlock());
+  document.addEventListener('touchend', () => Sound.unlock());
   document.addEventListener('visibilitychange', () => { Live.resetSmoothing(); if (Mic.on) Mic.lastT = null; Wake.update(); });
   window.addEventListener('pagehide', () => { Sound.stopAll(); Store.save(); });
 
