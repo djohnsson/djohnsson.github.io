@@ -3005,9 +3005,9 @@ const OMR = {
     const thinAt = (u, v) => at(thin, u, v) || at(thin, u, v - 1) || at(thin, u, v + 1);
     const du = Math.max(2, d * 0.5);
     for (const st of staves) {
-      st.pts = [[], [], [], [], []]; st.uMin = st.u0; st.uMax = st.u0;
+      st.pts = [[], [], [], [], []]; st.uMin = st.u0; st.uMax = st.u0; st.ends = [];
       for (const dir of [-1, 1]) {
-        let u = st.u0, vs = st.vs.slice(), sl = st.slope0, miss = 0;
+        let u = st.u0, vs = st.vs.slice(), sl = st.slope0, miss = 0, covered = 0;
         while (true) {
           u += dir * du;
           const [x, y] = toXY(u, (vs[0] + vs[4]) / 2);
@@ -3030,10 +3030,17 @@ const OMR = {
             // Keep the spacing even: one line can be pulled off by a beam or a ledger line.
             const mid = (next[0] + next[4]) / 2, sp = Math.max(d * 0.6, Math.min(d * 1.4, (next[4] - next[0]) / 4));
             vs = next.map((v, i) => 0.5 * v + 0.5 * (mid + (i - 2) * sp));
-            miss = 0;
+            miss = 0; covered = 0;
             if (dir < 0) st.uMin = u; else st.uMax = u;
+            st.ends[dir < 0 ? 0 : 1] = toXY(u, (vs[0] + vs[4]) / 2);
           } else {
             vs = pred;
+            // The clef, key and time signature bury the lines in thick ink. Ink at three of the
+            // five lines carries the staff on (up to a clef's width at a time), so the box
+            // reaches the clef instead of stopping at the first thin line after it.
+            let solid = 0; for (const v of pred) if (at(b, u, v) || at(b, u, v - 1) || at(b, u, v + 1)) solid++;
+            if (solid >= 3 && ++covered * du <= d * 4) { miss = 0; if (dir < 0) st.uMin = u; else st.uMax = u; st.ends[dir < 0 ? 0 : 1] = toXY(u, (vs[0] + vs[4]) / 2); continue; }
+            covered = 0;
             if (++miss * du > d * 2.5) break;
           }
         }
@@ -3123,6 +3130,8 @@ const OMR = {
     for (const st of good) {
       for (const [x, y] of st.pts[0]) { const q = fwd(x / k, y / k); tops.push(q[1]); xs.push(q[0]); }
       for (const [x, y] of st.pts[4]) { const q = fwd(x / k, y / k); bots.push(q[1]); xs.push(q[0]); }
+      // Where the staff was followed to, through the clef's ink too.
+      for (const e of st.ends) if (e) xs.push(fwd(e[0] / k, e[1] / k)[0]);
     }
     const sp = good.reduce((t, st) => t + st.sp, 0) / good.length / k;
     const box = [Math.min(...xs), Math.min(...tops), Math.max(...xs), Math.max(...bots)];
@@ -3445,8 +3454,11 @@ const OMR = {
     for (let i = 0; i < w * h; i++) if (!b[i]) { const pc = paper.comps[paper.lab[i]]; if (pc && !pc.edge && pc.area < OMR_D * OMR_D * 0.06) filled[i] = 1; }
     const dist = OMR.distance(filled, w, h);
     const ctx = { b, s, w, h, dist, ink, paper, thick, staves };
-    const out = { dbg: { b, s }, img, staves, warnings, heads: [], rests: [], bars: [], accs: [], dots: [], clefs: [], keys: [], slurs: [], cut: [], marks: [] };
+    const out = { dbg: { b, s }, img, staves, warnings, heads: [], rests: [], bars: [], accs: [], dots: [], clefs: [], keys: [], slurs: [], cut: [], marks: [], text: [] };
     out.dbg.ctx = ctx;
+    // Text (titles, composer, lyrics) and long lines (string or position brackets) away from the
+    // staff are left out entirely: their letters pass for heads, rests and accidentals.
+    const textIds = OMR.findText(ctx, staves, out.text);
     // Each symbol belongs to the nearest staff.
     const staffOf = (x, y) => {
       let best = null, bd = Infinity;
@@ -3458,6 +3470,7 @@ const OMR = {
     };
     const headsByStaff = new Map(staves.map(st => [st, []]));
     for (const hd of OMR.findHeads(ctx)) {
+      if (textIds.has(hd.label)) continue;
       const st = staffOf(hd.cx, hd.cy);
       if (!st) continue;
       hd.st = st;
@@ -3497,19 +3510,28 @@ const OMR = {
     }
     const allHeads = staves.flatMap(st => headsByStaff.get(st));
     out.allHeads = allHeads;
-    const headLabels = new Set(allHeads.map(hd => hd.label).filter(Boolean));
+    // Accidentals joined to their head, or broken into pieces right in front of it.
+    const accIds = new Set(), headIds = new Set(allHeads.map(hd => hd.label));
+    const loose = ink.comps.filter(c => c && !c.edge && !headIds.has(c.id) && !textIds.has(c.id) && c.W <= OMR_D * 1.1 && c.H >= OMR_D * 0.8 && c.H <= OMR_D * 3.8);
+    for (const hd of allHeads) {
+      const a = OMR.attachedAcc(ctx, hd, loose);
+      if (a) { hd.acc = a.acc; out.accs.push({ c: a.box, acc: a.acc }); a.ids.forEach(id => accIds.add(id)); }
+    }
+    // A note found from its stem keeps its region visible to the header checks: a misjudged one
+    // must not hide a clef or a key signature.
+    const headLabels = new Set(allHeads.filter(hd => !hd.fromStem).map(hd => hd.label).filter(Boolean));
     // Every other ink region: dots, accidentals, rests, clefs, time signatures.
     const syms = [];
     out.syms = syms;
     for (const c of ink.comps) {
-      if (!c || c.edge || c.area < 4 || headLabels.has(c.id)) continue;
+      if (!c || c.edge || c.area < 4 || headLabels.has(c.id) || textIds.has(c.id) || accIds.has(c.id)) continue;
       const st = staffOf(c.cx, c.cy);
       if (!st) continue;
       const k = OMR.classify(ctx, st, c);
       if (k) syms.push({ ...k, c, st });
     }
     const compsOf = new Map(staves.map(st => [st, []]));
-    for (const c of ink.comps) { if (c && !c.edge && c.area >= 8) { const st = staffOf(c.cx, c.cy); if (st) compsOf.get(st).push(c); } }
+    for (const c of ink.comps) { if (c && !c.edge && c.area >= 8 && !textIds.has(c.id)) { const st = staffOf(c.cx, c.cy); if (st) compsOf.get(st).push(c); } }
     const pieceNotes = [], measureLengths = [], keyVotes = [];
     let inBar = 0;
     for (const st of staves) {
@@ -3519,7 +3541,10 @@ const OMR = {
       const symOf = new Map(mine.map(x => [x.c, x]));
       // Header: clef, then key signature accidentals, then maybe a time signature.
       let headerEnd = st.left;
-      const clef = compsOf.get(st).find(c => c.x0 < st.left + D * 3 && !headLabels.has(c.id) && c.H > D * 2.6 && c.H < D * 10 && c.W > D * 0.9 && c.W < D * 4);
+      // Dark background beside the paper can join the staff lines and move their start a few
+      // spaces left, so a clef-tall region a little further in still counts.
+      const clef = compsOf.get(st).find(c => c.x0 < st.left + D * 3 && !headLabels.has(c.id) && c.H > D * 2.6 && c.H < D * 10 && c.W > D * 0.9 && c.W < D * 4) ||
+        (st.left > D * 0.5 ? compsOf.get(st).find(c => c.x0 < st.left + D * 6 && !headLabels.has(c.id) && c.H > D * 6 && c.H < D * 10 && c.W > D * 1.4 && c.W < D * 4) : null);
       // Removing staff lines can break a clef into pieces. Unless the lines run off the picture's
       // edge (cropped mid-line), the start of each line is a clef's place whether it was found or not.
       const clefZone = clef ? clef.x1 : st.left > D * 2 ? st.left + D * 3.4 : null;
@@ -3530,11 +3555,27 @@ const OMR = {
         if (clef && symOf.has(clef)) symOf.get(clef).used = 'clef';
         if (clef && clef.H <= D * 4.4) warnings.push('This looks like a bass or alto clef. The scanner reads treble clef only.');
         let keyCount = 0, keyKind = null;
-        for (const c of compsOf.get(st).slice().sort((p, q) => p.x0 - q.x0)) {
+        const hdrComps = compsOf.get(st).slice().sort((p, q) => p.x0 - q.x0), absorbed = new Set();
+        for (const c of hdrComps) {
+          if (absorbed.has(c)) continue;
           if (c === clef || c.cx <= headerEnd || c.area < D * D * 0.15) continue;
           if (c.x0 > headerEnd + D * 1.6) break;
           const top = OMR.lineY(st, 0, c.cx), bot = OMR.lineY(st, 4, c.cx);
           if (Math.abs(c.y0 - top) < D * 0.45 && Math.abs(c.y1 - bot) < D * 0.45) break; // a time signature spans exactly the staff
+          // A sharp broken into a left and a right half: two narrow pieces of accidental height side
+          // by side at the same height (each half may read as a flat, a rest or nothing). Key
+          // flats never stand side by side at the same height.
+          if (keyKind !== -1 && c.W <= D * 1.1 && c.H >= D * 1.8 && c.H <= D * 3.8) {
+            const nb = hdrComps.find(o => o !== c && !absorbed.has(o) && o.x0 > c.x0 && o.x0 - c.x1 <= D * 0.5 && o.W <= D * 1.1 &&
+              Math.min(o.y1, c.y1) - Math.max(o.y0, c.y0) >= Math.min(o.H, c.H) * 0.7 && Math.abs(o.H - c.H) <= D * 0.8);
+            if (nb && !heads.some(hd => hd.label === c.id || hd.label === nb.id)) {
+              absorbed.add(nb);
+              keyKind = 1; keyCount++; headerEnd = Math.max(c.x1, nb.x1);
+              for (const q of [c, nb]) if (symOf.has(q)) symOf.get(q).used = 'key';
+              out.keys.push({ c: { x0: c.x0, y0: Math.min(c.y0, nb.y0), x1: nb.x1, y1: Math.max(c.y1, nb.y1) }, acc: 1 });
+              continue;
+            }
+          }
           // A flat's loop can pass for a notehead, which keeps its region out of the symbol list.
           const x = symOf.get(c) || (() => { const k = OMR.classify(ctx, st, c); return k && { ...k, c, st }; })();
           if (x && x.kind === 'acc' && (x.acc === 1 || x.acc === -1)) {
@@ -3550,7 +3591,14 @@ const OMR = {
             // Accidental strokes are under 3.5 spaces; a stem with its head is longer.
             if (sx.length < 2 || st2.some(k => k.bot - k.top > D * 3.5) || heads.some(hd => hd.label === c.id && hd.beams)) break;
             const gaps = sx.slice(1).map((v, i) => v - sx[i]).sort((p, q) => p - q);
-            const kind = keyKind || (gaps[0] < D * 0.75 ? 1 : -1);
+            // The highest ink tells them apart even when the strokes have merged (a small picture):
+            // a sharp's right stroke starts highest, a flat's only stroke is on its left.
+            let tx = 0, tn = 0;
+            for (let y = c.y0; y <= c.y0 + c.H * 0.12; y++) for (let x = c.x0; x <= c.x1; x++) if (ctx.ink.lab[y * ctx.w + x] === c.id) { tx += x; tn++; }
+            const top = tn ? (tx / tn - c.x0) / c.W : 0.5; // where the highest ink is, 0 left to 1 right
+            // Only for one accidental: in touching ones the first sits higher whatever they are.
+            const single = c.W <= D * 1.9;
+            const kind = keyKind || (single && top > 0.6 ? 1 : single && top < 0.35 ? -1 : gaps[0] < D * 0.75 ? 1 : -1);
             keyKind = kind; keyCount += kind === 1 ? Math.round(sx.length / 2) : sx.length; headerEnd = c.x1; out.keys.push({ c, acc: kind });
             if (x) x.used = 'key';
             continue;
@@ -3583,12 +3631,29 @@ const OMR = {
           }
         }
         if (ts) {
+          // The rest of a time signature broken into pieces: right beside it and within its height.
+          const tx1 = Math.max(...ts.map(c => c.x1)), ty0 = Math.min(...ts.map(c => c.y0)), ty1 = Math.max(...ts.map(c => c.y1));
+          for (const c of compsOf.get(st)) if (!ts.includes(c) && !noteComps.has(c.id) && !headLabels.has(c.id) && c.x0 > tx1 - 2 && c.x0 <= tx1 + D * 0.6 && c.x1 <= tx1 + D * 1.5 && c.y0 >= ty0 - D * 0.3 && c.y1 <= ty1 + D * 0.3) ts.push(c);
           headerEnd = Math.max(...ts.map(c => c.x1));
           for (const c of ts) if (symOf.has(c)) symOf.get(c).used = 'time';
           out.time = ts;
         }
       }
       st.headerEnd = headerEnd;
+      // Notes found from their stem: a half note's ring broken by blur or line removal leaves
+      // pieces no head test accepts (or that pass for a rest), but its stem is a plain long line.
+      // Only after the header: a key signature's strokes are long too.
+      for (const hd of OMR.stemHeads(ctx, st, heads)) {
+        if (hd.cx - hd.hw <= headerEnd + D * 0.3) continue;
+        const raw = (OMR.lineY(st, 4, hd.cx) - hd.cy) / (st.sp / 2);
+        hd.pos = Math.round(raw);
+        if (hd.pos < -3 || hd.pos > 11) continue; // far from the staff a lone line is more often something else
+        if (hd.pos <= -2 || hd.pos >= 10) { hd.pos = OMR.ledgerPos(ctx, hd, raw); if (hd.pos == null) continue; }
+        hd.st = st;
+        heads.push(hd); allHeads.push(hd);
+        for (const x of mine) if (!x.used && hd.pieceIds.includes(x.c.id)) x.used = 'head';
+      }
+      heads.sort((a, b) => a.cx - b.cx);
       // Events in reading order.
       const ev = [];
       for (const hd of heads) if (hd.cx - hd.hw > headerEnd) ev.push({ x: hd.cx, type: 'head', hd });
@@ -3636,8 +3701,14 @@ const OMR = {
     for (const x of syms) {
       if (x.used) continue;
       if (x.kind === 'acc') {
-        const target = allEv.find(e => e.type === 'head' && e.hd.cx - e.hd.hw - x.c.x1 > -OMR_D * 0.3 && e.hd.cx - e.hd.hw - x.c.x1 < OMR_D * 1.9 && Math.abs(e.hd.cy - x.c.cy) < OMR_D * 2 && !e.hd.acc);
-        if (target) { target.hd.acc = x.acc; x.used = 'acc'; out.accs.push({ c: x.c, acc: x.acc }); }
+        // Two halves of a broken sharp, side by side at the same height, each read as a flat.
+        let c = x.c, acc = x.acc;
+        if (acc === -1) {
+          const nb = syms.find(o => o !== x && !o.used && o.kind === 'acc' && o.c.x0 > c.x0 && o.c.x0 - c.x1 <= OMR_D * 0.5 && Math.min(o.c.y1, c.y1) - Math.max(o.c.y0, c.y0) >= Math.min(o.c.H, c.H) * 0.7);
+          if (nb) { nb.used = 'acc'; acc = 1; c = { ...c, x1: nb.c.x1, y0: Math.min(c.y0, nb.c.y0), y1: Math.max(c.y1, nb.c.y1), cy: (Math.min(c.y0, nb.c.y0) + Math.max(c.y1, nb.c.y1)) / 2 }; }
+        }
+        const target = allEv.find(e => e.type === 'head' && e.hd.cx - e.hd.hw - c.x1 > -OMR_D * 0.3 && e.hd.cx - e.hd.hw - c.x1 < OMR_D * 1.9 && Math.abs(e.hd.cy - c.cy) < OMR_D * 2 && !e.hd.acc);
+        if (target) { target.hd.acc = acc; x.used = 'acc'; out.accs.push({ c, acc }); }
       } else if (x.kind === 'dot') {
         const dx = x.c.cx, dy = x.c.cy;
         let best = null, bd = Infinity;
@@ -3668,7 +3739,7 @@ const OMR = {
             let best = null, bd = OMR_D * 1.1;
             for (const hd of mine) { const d = Math.abs(hd.cx - m.cx); if (d < bd && !hd.bow) { bd = d; best = hd; } }
             if (!best) continue;
-            best.bow = m.kind;
+            best.bow = m.kind; m.hd = best;
           } else posMarks.push({ st, x: m.cx, pos: m.kind === 'III' ? 3 : 1 });
           out.marks.push(m);
         }
@@ -3739,6 +3810,54 @@ const OMR = {
     return out;
   },
 
+  /**
+   * Regions that are text or a long line, away from every staff: returns their ids and adds each
+   * group's box to `boxes`. Text is a row of three or more letter-sized regions close together,
+   * at least 3 spaces long, wholly outside the staff and a space clear of it (notes far outside
+   * the staff hang from ledger lines and stand alone). Bow marks, numerals and fingerings are
+   * single or short, so they stay.
+   */
+  findText(ctx, staves, boxes) {
+    const { ink } = ctx, D = OMR_D, ids = new Set();
+    const side = c => {
+      let best = null, bd = Infinity;
+      for (const st of staves) {
+        const top = OMR.lineY(st, 0, c.cx), bot = OMR.lineY(st, 4, c.cx);
+        const where = c.y1 < top - D ? 'above' : c.y0 > bot + D ? 'below' : 'in';
+        const dd = Math.min(Math.abs(c.cy - top), Math.abs(c.cy - bot));
+        if (dd < bd) { bd = dd; best = { st, where }; }
+      }
+      return best;
+    };
+    const cand = [];
+    for (const c of ink.comps) {
+      if (!c || c.area < 6) continue;
+      const sd = side(c);
+      if (!sd || sd.where === 'in') continue;
+      // A long thin line: a string or position bracket ("1 ______"), never part of a note.
+      if (c.W >= D * 3 && c.H <= D * 0.5) { ids.add(c.id); boxes.push({ box: [c.x0, c.y0, c.x1, c.y1], kind: 'line' }); continue; }
+      // Letters that touch merge into wide regions; they still only count as part of a row.
+      if (c.H >= D * 0.35 && c.H <= D * 2.6 && c.W <= D * 8) cand.push({ c, key: staves.indexOf(sd.st) + sd.where });
+    }
+    cand.sort((p, q) => p.c.x0 - q.c.x0);
+    const used = new Set();
+    for (const a of cand) {
+      if (used.has(a)) continue;
+      const row = [a];
+      let x1 = a.c.x1, y0 = a.c.y0, y1 = a.c.y1;
+      for (const b of cand) {
+        if (used.has(b) || row.includes(b) || b.key !== a.key || b.c.x0 < a.c.x0) continue;
+        const gap = b.c.x0 - x1, ov = Math.min(y1, b.c.y1) - Math.max(y0, b.c.y0);
+        if (gap <= D * 1.2 && ov >= Math.min(b.c.H, y1 - y0) * 0.4) { row.push(b); x1 = Math.max(x1, b.c.x1); y0 = Math.min(y0, b.c.y0); y1 = Math.max(y1, b.c.y1); }
+      }
+      if (row.length >= 3 && x1 - a.c.x0 >= D * 3) {
+        for (const r of row) { used.add(r); ids.add(r.c.id); }
+        boxes.push({ box: [a.c.x0, y0, x1, y1], kind: 'text' });
+      }
+    }
+    return ids;
+  },
+
   /** Bow marks (down-bow: a bracket open below; up-bow: a V) and the position numerals III and I,
    *  among the regions above a staff. Returns { kind: 'down' | 'up' | 'III' | 'I', cx, box }. */
   findMarks(ctx, st, comps) {
@@ -3766,7 +3885,7 @@ const OMR = {
         const cols = OMR.columnRuns(ctx, c), n = cols.length, edge = Math.max(1, Math.round(n * 0.2));
         const longest = list => Math.max(0, ...list.map(r => r.len));
         const mid = cols.slice(Math.round(n * 0.3), Math.round(n * 0.7));
-        if (longest(cols.slice(0, edge)) >= c.H * 0.85 && longest(cols.slice(n - edge)) >= c.H * 0.85 &&
+        if (longest(cols.slice(0, edge)) >= c.H * 0.8 && longest(cols.slice(n - edge)) >= c.H * 0.8 &&
             mid.every(r => r.len >= 1 && r.len <= c.H * 0.5 && r.top <= c.y0 + c.H * 0.15) && fill(c, 0.3, 0.7, 0.55, 1) < 0.05) {
           out.push({ kind: 'down', cx: c.cx, box }); continue;
         }
@@ -3870,7 +3989,7 @@ const OMR = {
     const coreT = OMR_D * 0.33;
     const cores = OMR.label(w, h, i => dist[i] >= coreT, true);
     for (const c of cores.comps) {
-      if (!c || c.W > OMR_D * 1.15 || c.H > OMR_D * 0.95) continue;
+      if (!c || c.W > OMR_D * 1.35 || c.H > OMR_D * 0.95) continue; // blurred heads in small pictures grow wider
       let peak = 0;
       for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) peak = Math.max(peak, dist[y * w + x]);
       if (peak > OMR_D * 0.75) continue; // a big solid blob (clef ball, smudge), not a notehead
@@ -3917,7 +4036,8 @@ const OMR = {
       };
       const vMid = vrun(cx);
       if (vMid > OMR_D * 1.6 || vMid < OMR_D * 0.8) continue;
-      heads.push({ cx: c.cx, cy: c.cy, hw: OMR_D * 0.62, hollow: blurredHollow, label: ink.lab[cy * w + cx], box: [c.cx - OMR_D * 0.62, c.cy - OMR_D * 0.5, c.cx + OMR_D * 0.62, c.cy + OMR_D * 0.5] });
+      // A blurred head is wider than printed; its stem is looked for at its measured edge (edge).
+      heads.push({ cx: c.cx, cy: c.cy, hw: OMR_D * 0.62, edge: clamp(wMid / 2, OMR_D * 0.62, OMR_D * 0.95), hollow: blurredHollow, label: ink.lab[cy * w + cx], box: [c.cx - OMR_D * 0.62, c.cy - OMR_D * 0.5, c.cx + OMR_D * 0.62, c.cy + OMR_D * 0.5] });
     }
     // Holes are looked for with the staff lines still in: removing a line can cut the ring of a
     // head that touches it. A line through a head splits its hole in two; join the halves.
@@ -3966,6 +4086,100 @@ const OMR = {
         box: [hx - half, hy - OMR_D * 0.5, hx + half, hy + OMR_D * 0.5] });
     }
     return heads;
+  },
+
+  /**
+   * Stems that no found head owns, with a head's ink at their foot (stem up: bottom left; stem
+   * down: top right). Returns new heads; hollow when the ink doesn't fill a head's oval. Bar
+   * lines (exactly the staff's height) and accidentals' strokes (under 3 spaces) are not stems.
+   */
+  stemHeads(ctx, st, heads) {
+    const { s, b, w, h, ink } = ctx, D = OMR_D, out = [];
+    // Not in the clef's place (its upright stroke is long and thin), unless the lines run off the
+    // picture's edge (a close-up of part of a line).
+    const x0 = Math.round(Math.max(st.headerEnd || 0, st.left + (st.left > D * 2 ? D * 3.5 : D))), x1 = Math.min(w - 1, st.right);
+    const runAt = x => {
+      const top = Math.max(0, Math.round(OMR.lineY(st, 0, x) - D * 4.5)), bot = Math.min(h - 1, Math.round(OMR.lineY(st, 4, x) + D * 4.5));
+      let best = null, a = -1, gap = 0, last = -1;
+      for (let y = top; y <= bot + 1; y++) {
+        const on = y <= bot && s[y * w + x];
+        if (on) { if (a < 0) a = y; last = y; gap = 0; }
+        else if (a >= 0 && ++gap > 2) { if (!best || last - a > best.bot - best.top) best = { top: a, bot: last }; a = -1; gap = 0; }
+      }
+      return best;
+    };
+    const cand = [];
+    for (let x = x0; x <= x1; x++) {
+      const r = runAt(x);
+      if (!r || r.bot - r.top < D * 3.2) continue; // a sharp's or natural's strokes are under 3 spaces
+      // Thin: the ink beside the run's middle is narrow.
+      const ym = Math.round((r.top + r.bot) / 2);
+      let l = x, rr = x;
+      while (l > 0 && s[ym * w + l - 1]) l--;
+      while (rr < w - 1 && s[ym * w + rr + 1]) rr++;
+      if (rr - l + 1 > D * 0.45) continue;
+      const prev = cand[cand.length - 1];
+      if (prev && x - prev.x1 <= 1) { prev.x1 = x; prev.top = Math.min(prev.top, r.top); prev.bot = Math.max(prev.bot, r.bot); }
+      else cand.push({ x0: x, x1: x, top: r.top, bot: r.bot });
+    }
+    for (const c of cand) {
+      const x = (c.x0 + c.x1) / 2, t0 = OMR.lineY(st, 0, x), t4 = OMR.lineY(st, 4, x);
+      if (Math.abs(c.top - t0) < D * 0.35 && Math.abs(c.bot - t4) < D * 0.35) continue; // a bar line
+      if (x > st.right - D * 1.5) continue; // the final bar line, thick and blurred past the staff
+      if (heads.some(hd => Math.abs((hd.stemX != null ? hd.stemX : hd.cx) - x) < D * 0.8 && hd.cy > c.top - D && hd.cy < c.bot + D)) continue;
+      // A clef's upright stroke.
+      const reg = ink.comps[ink.lab[Math.round((c.top + c.bot) / 2) * w + Math.round(x)]];
+      if (reg && reg.H > D * 6 && reg.W < D * 2.6) continue; // tall and narrow: a clef, wherever the line starts
+      // A sharp or natural: a second long stroke close beside this one.
+      const twin = [-1, 1].some(dir => {
+        for (let dx = Math.round(D * 0.3); dx <= Math.round(D * 1.0); dx++) {
+          const xx = Math.round(x + dir * dx);
+          if (xx < 0 || xx >= w) continue;
+          // As long as this one and beside it along most of its length (a head's edge is short).
+          let run = 0, best = 0, bTop = 0;
+          for (let y = Math.max(0, c.top - Math.round(D)); y <= Math.min(h - 1, c.bot + Math.round(D)); y++) {
+            if (s[y * w + xx]) { if (++run > best) { best = run; bTop = y - run + 1; } } else run = 0;
+          }
+          const bar = Math.abs(bTop - t0) < D * 0.4 && Math.abs(bTop + best - 1 - t4) < D * 0.4; // a note just after a bar line
+          if (!bar && best >= (c.bot - c.top) * 0.7 && best <= D * 4.5 && Math.abs(bTop - c.top) < D && Math.abs(bTop + best - 1 - c.bot) < D) return true;
+        }
+        return false;
+      });
+      if (twin) continue;
+      // Ink at each end, beside the stem: a head sits at the foot on the left or the top on the right.
+      const end = (left, yEnd) => {
+        let n = 0, sx = 0, sy = 0, ids = new Set(), tall = 0;
+        const xa = left ? Math.round(x - D * 1.5) : Math.round(x + D * 0.3), xb = left ? Math.round(x - D * 0.3) : Math.round(x + D * 1.5);
+        const ya = Math.round(yEnd - D * 0.8), yb = Math.round(yEnd + D * 0.8);
+        for (let xx = xa; xx <= xb; xx++) {
+          let run = 0;
+          for (let y = ya; y <= yb; y++) {
+            if (y < 0 || y >= h || xx < 0 || xx >= w || !s[y * w + xx]) { run = 0; continue; }
+            n++; sx += xx; sy += y; ids.add(ink.lab[y * w + xx]); tall = Math.max(tall, ++run);
+          }
+        }
+        // A head is about a space tall; a sharp's other stroke beside its first runs on.
+        return { n: tall > D * 1.2 ? 0 : n, cx: n ? sx / n : 0, cy: n ? sy / n : 0, ids };
+      };
+      const foot = end(true, c.bot - D * 0.2), head = end(false, c.top + D * 0.2);
+      const up = foot.n >= head.n, e = up ? foot : head;
+      if (e.n < D * D * 0.12) continue;
+      // The head's centre: the stem joins its edge, so it sits about one head-half from the stem.
+      const cx = up ? x - D * 0.6 : x + D * 0.6, cy = e.cy;
+      let fill = 0, tot = 0;
+      for (let dy = -D * 0.38; dy <= D * 0.38; dy++) for (let dx = -D * 0.5; dx <= D * 0.5; dx++) {
+        if ((dx / (D * 0.5)) ** 2 + (dy / (D * 0.38)) ** 2 > 1) continue;
+        const xx = Math.round(cx + dx), yy = Math.round(cy + dy);
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        tot++; if (b[yy * w + xx]) fill++;
+      }
+      const hd = { cx, cy, hw: D * 0.62, hollow: fill < tot * 0.8, label: ink.lab[Math.round((c.top + c.bot) / 2) * w + Math.round(x)], pieceIds: [...e.ids].filter(Boolean),
+        box: [cx - D * 0.62, cy - D * 0.5, cx + D * 0.62, cy + D * 0.5], fromStem: true };
+      OMR.stemAndBeams(ctx, hd);
+      if (!hd.stem) { hd.stem = up ? -1 : 1; hd.stemX = x; hd.beams = 0; }
+      out.push(hd);
+    }
+    return out;
   },
 
   /** Position of a head outside the staff, from the ledger line next to it. Measuring from the
@@ -4035,8 +4249,9 @@ const OMR = {
       return last;
     };
     let up = { len: 0, x: 0 }, down = { len: 0, x: 0 };
-    for (let x = Math.round(hd.cx + hd.hw - OMR_D * 0.4); x <= Math.round(hd.cx + hd.hw + OMR_D * 0.2); x++) { const l = run(x, -1); if (l > up.len) up = { len: l, x }; }
-    for (let x = Math.round(hd.cx - hd.hw - OMR_D * 0.2); x <= Math.round(hd.cx - hd.hw + OMR_D * 0.4); x++) { const l = run(x, 1); if (l > down.len) down = { len: l, x }; }
+    const e = Math.max(hd.hw, hd.edge || 0);
+    for (let x = Math.round(hd.cx + hd.hw - OMR_D * 0.4); x <= Math.round(hd.cx + e + OMR_D * 0.2); x++) { const l = run(x, -1); if (l > up.len) up = { len: l, x }; }
+    for (let x = Math.round(hd.cx - e - OMR_D * 0.2); x <= Math.round(hd.cx - hd.hw + OMR_D * 0.4); x++) { const l = run(x, 1); if (l > down.len) down = { len: l, x }; }
     // An accidental's strokes run past its "head": up on the left (flat, natural) or down on the
     // right (sharp, natural). A note's stem only goes up on the right or down on the left.
     let leftUp = 0, rightDown = 0;
@@ -4044,7 +4259,17 @@ const OMR = {
     for (let x = Math.round(hd.cx + hd.hw - OMR_D * 0.35); x <= Math.round(hd.cx + hd.hw - OMR_D * 0.05); x++) rightDown = Math.max(rightDown, run(x, 1));
     hd.accShape = leftUp >= OMR_D * 1.9 || rightDown >= OMR_D * 1.9;
     const best = up.len >= down.len ? { ...up, dir: -1 } : { ...down, dir: 1 };
-    if (best.len < OMR_D * 2.3) { hd.stem = 0; hd.beams = 0; return; }
+    // A stem is thin all along; a blurred quarter rest's zigzag can give one column a long run
+    // too, but the band around it is thick.
+    const wAt = f => {
+      const y = Math.round(hd.cy + best.dir * best.len * f);
+      if (y < 0 || y >= h) return 0;
+      let l = best.x, r = best.x;
+      while (l > 0 && s[y * w + l - 1]) l--;
+      while (r < w - 1 && s[y * w + r + 1]) r++;
+      return r - l + 1;
+    };
+    if (best.len < OMR_D * 2.3 || Math.min(wAt(0.45), wAt(0.6)) > OMR_D * 0.55) { hd.stem = 0; hd.beams = 0; return; }
     hd.stem = best.dir; hd.stemX = best.x; hd.stemEnd = hd.cy + best.dir * best.len;
     // Count crossings of thick ink beside the stem, from its end back towards the head.
     const span = Math.min(OMR_D * 2.4, best.len - OMR_D * 1.4);
@@ -4130,7 +4355,7 @@ const OMR = {
       }
       // Otherwise maybe a blurred rest: fall through.
     }
-    if (W >= D * 0.45 && W <= D * 1.25 && c.cy > top + D * 0.4 && c.cy < bot - D * 0.4) {
+    if (W >= D * 0.45 && W <= D * 1.5 && c.cy > top + D * 0.4 && c.cy < bot - D * 0.4) { // blur widens rests
       if (H >= D * 2.45 && H <= D * 3.6) {
         // A 16th rest's right edge is one straight slant; a quarter rest zigzags.
         const xs = [], ys = [];
@@ -4147,6 +4372,59 @@ const OMR = {
         return { kind: 'rest', rest: rms < D * 0.08 && k < -0.15 ? '16' : 'q' };
       }
       if (H >= D * 1.2 && H < D * 2.45) return { kind: 'rest', rest: '8' };
+    }
+    return null;
+  },
+
+  /**
+   * An accidental joined to its note's head (blur, or tight printing), or broken into pieces just
+   * in front of it: strokes just left of the head, in the head's own region or in narrow loose
+   * regions wholly inside the window, that start and end within an accidental's height. Two
+   * strokes are a sharp (level) or a natural (offset); one with ink to its right low down is a
+   * flat. A stem of an earlier note in a beamed group runs up to the beam, so it is not taken.
+   * Returns { acc, box, ids } (ids: the loose regions used) or null.
+   */
+  attachedAcc(ctx, hd, loose = []) {
+    const { s, w, h, ink } = ctx, D = OMR_D;
+    const x0 = Math.max(0, Math.round(hd.cx - hd.hw - D * 1.6)), x1 = Math.round(hd.cx - hd.hw - D * 0.15);
+    const y0 = Math.max(0, Math.round(hd.cy - D * 2.3)), y1 = Math.min(h - 1, Math.round(hd.cy + D * 2.3));
+    if (x1 - x0 < D * 0.4) return null;
+    const mine = loose.filter(c => c.x0 >= x0 && c.x1 <= x1 && c.y0 > y0 && c.y1 < y1);
+    const labs = new Set(mine.map(c => c.id));
+    if (hd.label) labs.add(hd.label);
+    if (!labs.size) return null;
+    const cols = [];
+    for (let x = x0; x <= x1; x++) {
+      let best = { len: 0, top: 0, bot: 0 }, a = -1;
+      for (let y = y0; y <= y1 + 1; y++) {
+        const on = y <= y1 && s[y * w + x] && labs.has(ink.lab[y * w + x]);
+        if (on && a < 0) a = y;
+        if (!on && a >= 0) { if (y - a > best.len) best = { len: y - a, top: a, bot: y - 1 }; a = -1; }
+      }
+      cols.push(best);
+    }
+    // Strokes: neighbouring columns with a long run, wholly inside the window.
+    const strokes = [];
+    let cur = null;
+    cols.forEach((c, i) => {
+      const ok = c.len >= D * 1.5 && c.top > y0 && c.bot < y1;
+      if (ok) { if (cur && i - cur.x1 <= 1) { cur.x1 = i; cur.top = Math.min(cur.top, c.top); cur.bot = Math.max(cur.bot, c.bot); } else strokes.push(cur = { x0: i, x1: i, top: c.top, bot: c.bot }); }
+    });
+    if (!strokes.length || strokes.some(k => k.x1 - k.x0 > D * 0.45)) return null;
+    const top = Math.min(...strokes.map(k => k.top)), bot = Math.max(...strokes.map(k => k.bot));
+    if (bot - top > D * 3.8) return null;
+    const box = { x0: x0 + strokes[0].x0, y0: top, x1: x1, y1: bot };
+    if (strokes.length === 2) {
+      const [a, b] = strokes, offs = Math.abs(a.top - b.top) + Math.abs(a.bot - b.bot);
+      if (b.x0 - a.x1 > D * 1.0) return null;
+      return { acc: offs > D * 1.0 ? 0 : 1, box, ids: mine.map(c => c.id) };
+    }
+    if (strokes.length === 1) {
+      // A flat: its belly to the right of the stroke, in the lower part.
+      const k = strokes[0], mid = k.top + (k.bot - k.top) * 0.55;
+      let low = 0, high = 0;
+      for (let y = k.top; y <= k.bot; y++) for (let x = x0 + k.x1 + 2; x <= x1; x++) if (s[y * w + x] && labs.has(ink.lab[y * w + x])) { if (y > mid) low++; else high++; }
+      if (low > high * 1.5 && low > D * D * 0.08 && k.bot - k.top <= D * 2.8) return { acc: -1, box, ids: mine.map(c => c.id) };
     }
     return null;
   },
@@ -4239,6 +4517,9 @@ const OMR = {
    *  Notes that most but not all reads agree on are marked unsure. ref: the read closest to the others. */
   vote(pieces) {
     const seqs = pieces.map(p => OMR.toSeq(p)), n = seqs.length;
+    // Which read and note each item is, so the overlay can show the box of a note that agrees.
+    const srcOf = new Map();
+    pieces.forEach((p, k) => p.notes.forEach((note, j) => srcOf.set(note, { k, j })));
     let ref = 0, best = Infinity;
     seqs.forEach((a, i) => { const t = seqs.reduce((sum, b, j) => sum + (i === j ? 0 : OMR.align(a, b).cost), 0); if (t < best) { best = t; ref = i; } });
     const R = seqs[ref], slots = R.map(it => [it]), ins = Array.from({ length: R.length + 1 }, () => []);
@@ -4274,6 +4555,15 @@ const OMR = {
         if (notes.filter(it => it.position === 3).length * 2 > notes.length) out.position = 3;
       }
       if (!sure(p.count) || !sure(d.count)) out.unsure = true;
+      const pk = it => it.isRest ? 'r' : it.step + it.alter + '/' + it.octave;
+      const agree = notes.filter(it => pk(it) === pk(out));
+      const bowed = agree.filter(it => (it.bow || null) === (out.bow || null));
+      const pick = bowed.find(it => srcOf.get(it).k === ref) || bowed[0] || agree.find(it => srcOf.get(it).k === ref) || agree[0] || notes[0];
+      out.src = srcOf.get(pick);
+      // What the other reads saw as this note's length, for fitBars.
+      const lens = new Map();
+      for (const it of notes) { const k = it.vexDuration + (it.dotted ? '.' : ''); if (!lens.has(k)) lens.set(k, { vexDuration: it.vexDuration, dotted: !!it.dotted, share: 0 }); lens.get(k).share += 1 / n; }
+      out.durAlts = [...lens.values()];
       return out;
     };
     const seq = [], outNote = new Map();
@@ -4288,7 +4578,9 @@ const OMR = {
       if (!it.bar) { outNote.set(i, noteCount++); if (!sure(present.length)) it.unsure = true; }
       seq.push(it);
     }
+    const sources = seq.filter(it => !it.bar).map(it => it.src);
     const { notes, measureLengths, unsure, lineStarts } = OMR.fromSeq(seq);
+    notes.forEach(nt => { delete nt.src; });
     const fifths = top(pieces, p => p.fifths).item.fifths;
     const timed = pieces.find(p => p.timeFound);
     const time = timed || pieces[ref]; // without a time signature the reference read's guess (or the one passed in)
@@ -4297,8 +4589,85 @@ const OMR = {
       .filter(sl => sl.start != null && sl.stop != null && sl.start < sl.stop);
     // Where each note of the reference read ended up (null: voted out), to label the overlay.
     const refNote = pieces[ref].notes.map((_, k) => outNote.get(OMR.seqIndex(pieces[ref], k)) ?? null);
-    return { piece: { ...pieces[ref], fifths, beats: time.beats, beatType: time.beatType, notes, measureLengths, lineStarts, slurs }, unsure, ref, refNote, n };
+    return { piece: { ...pieces[ref], fifths, keyFound: pieces.some(p => p.keyFound), timeFound: !!timed, beats: time.beats, beatType: time.beatType, notes, measureLengths, lineStarts, slurs }, unsure, ref, refNote, sources, n };
   },
+  /**
+   * Bars whose lengths don't add up to the time signature are mended with the cheapest one or two
+   * length changes, choosing only among lengths other reads saw for that note (durAlts from vote),
+   * and only when one answer is clearly cheapest. Guessing other lengths (a dot, the next value)
+   * did worse: where a note was missed, it stretched another one to fill the gap. The first bar
+   * may be a pickup and the last may be short. Changes notes in place; returns the changed indexes.
+   */
+  /**
+   * A voted bar that doesn't add up to the time signature takes the same bar from another read
+   * that does: the one most reads agree on, then the closest to the vote. Only a bar with as many
+   * notes, so slurs and marks keep their notes. Returns the changed note indexes.
+   */
+  barsFromReads(piece, others, { shortFirst = false, shortLast = false } = {}) {
+    const target = piece.beats * 4 / piece.beatType, eps = 1e-6, last = piece.measureLengths.length - 1;
+    const len = n => DUR_BEATS[n.vexDuration] * (n.dotted ? 1.5 : 1);
+    const key = n => n.isRest ? 'r' + n.vexDuration + (n.dotted ? '.' : '') : n.step + n.alter + n.octave + n.vexDuration + (n.dotted ? '.' : '');
+    const barsOf = p => { let i = 0; return p.measureLengths.map(m => p.notes.slice(i, i += m)); };
+    const mine = barsOf(piece), theirs = others.filter(p => p.measureLengths.length === mine.length).map(barsOf);
+    const changed = [];
+    let at = 0;
+    mine.forEach((bar, bi) => {
+      const start = at;
+      at += bar.length;
+      const sum = bar.reduce((t, n) => t + len(n), 0);
+      if (Math.abs(sum - target) < eps || (bar.length === 1 && bar[0].isRest)) return;
+      if (sum < target && ((bi === 0 && shortFirst) || (bi === last && shortLast))) return;
+      const cands = new Map();
+      for (const t of theirs) {
+        const b = t[bi];
+        if (b.length !== bar.length || Math.abs(b.reduce((q, n) => q + len(n), 0) - target) > eps) continue;
+        const k = b.map(key).join(' ');
+        if (!cands.has(k)) cands.set(k, { b, votes: 0, diff: b.filter((n, i) => key(n) !== key(bar[i])).length });
+        cands.get(k).votes++;
+      }
+      const best = [...cands.values()].sort((p, q) => q.votes - p.votes || p.diff - q.diff)[0];
+      if (!best) return;
+      best.b.forEach((n, i) => {
+        if (key(n) === key(bar[i])) return;
+        Object.assign(piece.notes[start + i], { isRest: !!n.isRest, midi: n.midi, step: n.step, alter: n.alter, octave: n.octave, vexDuration: n.vexDuration, dotted: !!n.dotted });
+        changed.push(start + i);
+      });
+    });
+    return changed;
+  },
+
+  fitBars(piece, { shortFirst = false, shortLast = false } = {}) {
+    const target = piece.beats * 4 / piece.beatType, eps = 1e-6;
+    const len = (vex, dotted) => DUR_BEATS[vex] * (dotted ? 1.5 : 1);
+    const changed = [];
+    let start = 0;
+    piece.measureLengths.forEach((m, bi) => {
+      const bar = piece.notes.slice(start, start + m), at = start;
+      start += m;
+      const sum = bar.reduce((t, n) => t + len(n.vexDuration, n.dotted), 0), need = target - sum;
+      if (Math.abs(need) < eps || (bar.length === 1 && bar[0].isRest)) return;
+      if (need > 0 && ((bi === 0 && shortFirst) || (bi === piece.measureLengths.length - 1 && shortLast))) return;
+      const opts = bar.map(n => {
+        const o = new Map(), now = len(n.vexDuration, n.dotted);
+        const add = (vex, dotted, cost) => {
+          if (!(vex in DUR_BEATS) || (vex === n.vexDuration && !!dotted === !!n.dotted)) return;
+          const k = vex + (dotted ? '.' : '');
+          if (!o.has(k) || o.get(k).cost > cost) o.set(k, { vexDuration: vex, dotted: !!dotted, cost, delta: len(vex, dotted) - now });
+        };
+        for (const a of n.durAlts || []) add(a.vexDuration, a.dotted, 1.3 - a.share);
+        return [...o.values()];
+      });
+      const sols = [];
+      bar.forEach((_, a) => opts[a].forEach(x => { if (Math.abs(x.delta - need) < eps) sols.push({ cost: x.cost, ch: [[a, x]] }); }));
+      for (let a = 0; a < bar.length; a++) for (let b = a + 1; b < bar.length; b++) for (const x of opts[a]) for (const y of opts[b])
+        if (Math.abs(x.delta + y.delta - need) < eps) sols.push({ cost: x.cost + y.cost + 0.4, ch: [[a, x], [b, y]] });
+      sols.sort((p, q) => p.cost - q.cost);
+      if (!sols.length || sols[0].cost > 2.6 || (sols[1] && sols[1].cost - sols[0].cost < 0.15)) return;
+      for (const [a, x] of sols[0].ch) { Object.assign(piece.notes[at + a], { vexDuration: x.vexDuration, dotted: x.dotted }); changed.push(at + a); }
+    });
+    return changed;
+  },
+
   /** Joins parts scanned one after another. Bars at the start of a part that repeat the end of
    *  the previous one (overlapping pictures) are skipped. */
   join(parts) {
@@ -4554,6 +4923,34 @@ async function scanCapture() {
   if (!video || !video.videoWidth || SCAN.stage !== 'camera') return;
   clearInterval(SCAN.timer); SCAN.timer = null;
   const el = document.getElementById('scan-meter');
+  // Where the browser offers it (Chrome), a still photo can have far more pixels than the video.
+  // Then that photo is read, at three ink levels, instead of the video frames.
+  const track = SCAN.stream && SCAN.stream.getVideoTracks()[0];
+  const ic = track && window.ImageCapture ? new ImageCapture(track) : null;
+  const caps = ic ? await ic.getPhotoCapabilities().catch(() => null) : null;
+  const maxW = caps && caps.imageWidth && caps.imageWidth.max;
+  if (maxW && maxW > video.videoWidth * 1.3) {
+    if (el) { el.className = 'scan-meter ok'; el.textContent = 'Taking a photo. Hold still…'; }
+    try {
+      const blob = await Promise.race([ic.takePhoto({ imageWidth: maxW }), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 4000))]);
+      const bmp = await createImageBitmap(blob);
+      if (bmp.width > video.videoWidth * 1.3) {
+        const k = Math.min(1, SCAN_MAX_SIDE / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+        c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+        SCAN.lastThumb = scanThumb(video);
+        scanStopCamera();
+        SCAN.photo = c;
+        const g = canvasGrey(c), found = OMR.rectify(g);
+        SCAN.found = found;
+        SCAN.corners = found ? found.corners.map(p => p.slice()) : [[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]];
+        const img = found ? OMR.warp(g, found.corners, found.w, found.h) : g;
+        scanReadAll(SCAN_INKS.map(ink => ({ img: () => img, ink })), 'pass', SCAN.keep && SCAN.auto);
+        return;
+      }
+    } catch (e) { /* no still photo here: use the video frames */ }
+    if (SCAN.stage !== 'camera') return;
+  }
   const frames = [];
   let best = null, bs = -1;
   for (let k = 0; k < SCAN_FRAMES; k++) {
@@ -4595,7 +4992,7 @@ function scanReadAll(jobs, word, thenCamera = false) {
   const prevPart = SCAN.parts[(SCAN.target != null ? SCAN.target : SCAN.parts.length) - 1];
   const known = first ? {} : { fifths: SCAN.combined.piece.fifths, beats: SCAN.combined.piece.beats, beatType: SCAN.combined.piece.beatType,
     position: prevPart ? prevPart.piece.endPosition : 1 };
-  const reads = [];
+  const reads = [], srcImgs = [];
   let lastErr = null;
   const step = k => {
     if (k < jobs.length) {
@@ -4604,7 +5001,7 @@ function scanReadAll(jobs, word, thenCamera = false) {
       if (el) el.textContent = SCAN.progress;
       // Let the message paint before the heavy work.
       setTimeout(() => {
-        try { reads.push(OMR.read(jobs[k].img(), { ...known, ink: jobs[k].ink })); } catch (e) { lastErr = e; }
+        try { const im = jobs[k].img(); reads.push(OMR.read(im, { ...known, ink: jobs[k].ink })); srcImgs.push(im); } catch (e) { lastErr = e; }
         step(k + 1);
       }, 30);
       return;
@@ -4612,9 +5009,20 @@ function scanReadAll(jobs, word, thenCamera = false) {
     try {
       if (!reads.length) throw lastErr || new Error('Nothing could be read.');
       const v = reads.length > 1 ? OMR.vote(reads.map(r => r.piece))
-        : { piece: reads[0].piece, unsure: [], ref: 0, refNote: reads[0].piece.notes.map((_, i) => i), n: 1 };
+        : { piece: reads[0].piece, unsure: [], ref: 0, refNote: reads[0].piece.notes.map((_, i) => i), sources: reads[0].piece.notes.map((_, j) => ({ k: 0, j })), n: 1 };
+      // Bars that don't add up take a length another read saw. Only with a real time signature
+      // (read, or from earlier scans); a guessed one comes from these same bar lengths.
+      if (reads.some(r => r.piece.timeFound) || known.beats) {
+        const fixed = [...OMR.barsFromReads(v.piece, reads.map(r => r.piece), { shortFirst: first, shortLast: true }), ...OMR.fitBars(v.piece, { shortFirst: first, shortLast: true })];
+        v.unsure = [...new Set([...v.unsure, ...fixed])].sort((p, q) => p - q);
+      }
+      v.piece.notes.forEach(n => { delete n.durAlts; });
       SCAN.error = null;
+      // Reads of one picture (ink levels) share coordinates, so the overlay can show each voted
+      // note where a read that agrees found it. Reads of different frames don't.
+      const oneImage = srcImgs.every(im => im === srcImgs[0]);
       const part = { res: reads[v.ref], piece: v.piece, unsure: v.unsure, refNote: v.refNote, reads: reads.length, found: SCAN.found,
+        allRes: oneImage ? reads : null, sources: oneImage ? v.sources : null, ref: v.ref,
         photo: SCAN.photo, corners: SCAN.corners.map(c => c.slice()) };
       const before = SCAN.combined ? SCAN.combined.piece.measureLengths.length : 0, replacing = SCAN.target != null;
       if (SCAN.target != null && SCAN.parts[SCAN.target]) { SCAN.parts[SCAN.target] = part; SCAN.cur = SCAN.target; }
@@ -4802,8 +5210,8 @@ function scanBarOf(p) {
   return out;
 }
 /** Describes note k of the shown part's reference read as it ended up in the joined piece. */
-function scanNoteText(part, k, cut, offset, barOf) {
-  const local = part.refNote[k];
+function scanNoteText(part, k, cut, offset, barOf) { return scanLocalText(part.refNote[k], cut, offset, barOf); }
+function scanLocalText(local, cut, offset, barOf) {
   if (local == null) return 'Not used: most pictures saw no note here.';
   if (local < cut) return 'Also in the part before; counted there.';
   const gi = local + offset, n = SCAN.combined.piece.notes[gi];
@@ -4847,34 +5255,57 @@ function drawScanResult() {
     for (let i = 0; i < 5; i++) { ctx.beginPath(); for (let x = st.left; x <= st.right; x += 8) ctx.lineTo(x, OMR.lineY(st, i, x)); ctx.stroke(); }
   }
   ctx.font = `bold ${OMR_D * 0.8}px sans-serif`;
-  for (const hd of res.heads) {
-    const gi = globalOf(hd.noteIndex), unsure = gi != null && C.unsure.includes(gi);
+  const drawHead = (hd, gi, text, dashed) => {
+    const unsure = gi != null && C.unsure.includes(gi);
     const col = unsure ? SCAN_COLORS.unsure : hd.hollow ? SCAN_COLORS.hollow : SCAN_COLORS.head;
-    mark(...hd.box, col, scanNoteText(part, hd.noteIndex, cut, offset, barOf), gi == null);
+    mark(...hd.box, col, text, dashed);
     const n = gi != null && C.piece.notes[gi];
     if (n && !n.isRest) {
       ctx.fillStyle = col;
       ctx.fillText(spelled(n), hd.box[0], hd.stem === 1 ? hd.box[1] - 4 : hd.box[3] + OMR_D * 0.8);
     }
+  };
+  const drawRest = (r, gi, text, dashed) => mark(r.c.x0, r.c.y0, r.c.x1, r.c.y1, gi != null && C.unsure.includes(gi) ? SCAN_COLORS.unsure : SCAN_COLORS.rest, text, dashed);
+  // With several reads of one picture, each voted note is shown where a read that agrees with
+  // the vote found it; otherwise the reference read's own findings are shown.
+  const all = part.allRes, srcs = part.sources;
+  const shown = all && srcs ? srcs.map(sr => {
+    if (!sr) return null;
+    const r = all[sr.k];
+    return { r, hd: r.heads.find(hd => hd.noteIndex === sr.j), rest: r.rests.find(x => x.noteIndex === sr.j) };
+  }) : null;
+  if (shown) {
+    shown.forEach((e, li) => {
+      if (!e) return;
+      const gi = li < cut ? null : li + offset, text = scanLocalText(li, cut, offset, barOf);
+      if (e.hd) drawHead(e.hd, gi, text, gi == null); else if (e.rest) drawRest(e.rest, gi, text, gi == null);
+    });
+  } else {
+    for (const hd of res.heads) drawHead(hd, globalOf(hd.noteIndex), scanNoteText(part, hd.noteIndex, cut, offset, barOf), globalOf(hd.noteIndex) == null);
   }
   for (const e of res.cut || []) {
     const bx = e.type === 'head' ? e.hd.box : [e.r.c.x0, e.r.c.y0, e.r.c.x1, e.r.c.y1];
     mark(...bx, SCAN_COLORS.header, 'Not used: its bar is cut off by the edge of the picture. It is read with the scan of its own bar.', true);
   }
-  for (const r of res.rests) {
-    const gi = globalOf(r.noteIndex);
-    mark(r.c.x0, r.c.y0, r.c.x1, r.c.y1, gi != null && C.unsure.includes(gi) ? SCAN_COLORS.unsure : SCAN_COLORS.rest, scanNoteText(part, r.noteIndex, cut, offset, barOf), gi == null);
-  }
+  if (!shown) for (const r of res.rests) drawRest(r, globalOf(r.noteIndex), scanNoteText(part, r.noteIndex, cut, offset, barOf), globalOf(r.noteIndex) == null);
+  // Header parts from a read that agrees with the result.
+  const agreeing = test => (all || [res]).find(r => r === res && test(r)) || (all || []).find(test) || res;
+  const keyRes = agreeing(r => r.piece.fifths === part.piece.fifths);
+  const timeRes = agreeing(r => !!r.time);
+  const clefRes = agreeing(r => r.clefs.length >= res.staves.length);
   for (const a of res.accs) mark(a.c.x0, a.c.y0, a.c.x1, a.c.y1, SCAN_COLORS.acc, `${ACC_WORDS[a.acc] || 'Accidental'} on the next note, until the bar line`.replace(/^./, m => m.toUpperCase()));
   for (const d of res.dots) mark(d.c.x0 - 1, d.c.y0 - 1, d.c.x1 + 1, d.c.y1 + 1, SCAN_COLORS.dot,
     d.kind === 'stacc' ? 'Staccato: play the note short' : 'Dot: the note lasts half as long again');
   for (const b of res.bars) mark(b.x - 2, OMR.lineY(b.st, 0, b.x), b.x + 2, OMR.lineY(b.st, 4, b.x), SCAN_COLORS.bar, 'Bar line');
-  for (const cl of res.clefs) mark(cl.c.x0, cl.c.y0, cl.c.x1, cl.c.y1, SCAN_COLORS.header, 'Clef (treble). Not read as notes.', true);
+  for (const cl of clefRes.clefs) mark(cl.c.x0, cl.c.y0, cl.c.x1, cl.c.y1, SCAN_COLORS.header, 'Clef (treble). Not read as notes.', true);
   const nk = Math.abs(C.piece.fifths);
-  for (const ks of res.keys) mark(ks.c.x0, ks.c.y0, ks.c.x1, ks.c.y1, SCAN_COLORS.header,
+  for (const ks of keyRes.keys) mark(ks.c.x0, ks.c.y0, ks.c.x1, ks.c.y1, SCAN_COLORS.header,
     `Key signature: ${pretty(keyName(C.piece.fifths))} major${nk ? ` (${nk} ${C.piece.fifths > 0 ? 'sharp' : 'flat'}${nk === 1 ? '' : 's'})` : ''}. Applies to every line.`);
-  if (res.time) for (const c of res.time) mark(c.x0, c.y0, c.x1, c.y1, SCAN_COLORS.header, `Time signature: ${C.piece.beats}/${C.piece.beatType}`);
-  for (const m of res.marks || []) mark(m.box[0] - 2, m.box[1] - 2, m.box[2] + 2, m.box[3] + 2, SCAN_COLORS.mark, MARK_WORDS[m.kind]);
+  if (timeRes.time) for (const c of timeRes.time) mark(c.x0, c.y0, c.x1, c.y1, SCAN_COLORS.header, `Time signature: ${C.piece.beats}/${C.piece.beatType}`);
+  for (const t of res.text || []) mark(t.box[0] - 2, t.box[1] - 2, t.box[2] + 2, t.box[3] + 2, SCAN_COLORS.header, t.kind === 'text' ? 'Text. Left out.' : 'A line outside the staff (a string or position bracket). Left out.', true);
+  // Bow marks with the note they were shown for; position numerals from the reference read.
+  const marks = shown ? [...(res.marks || []).filter(m => !m.hd), ...shown.flatMap(e => e && e.hd ? e.r.marks.filter(m => m.hd === e.hd) : [])] : res.marks || [];
+  for (const m of marks) mark(m.box[0] - 2, m.box[1] - 2, m.box[2] + 2, m.box[3] + 2, SCAN_COLORS.mark, MARK_WORDS[m.kind]);
   for (const sl of res.slurs) {
     const a = globalOf(sl.start), b = globalOf(sl.stop);
     mark(...sl.box, SCAN_COLORS.slur, a != null && b != null ? `Slur from note ${a + 1} to note ${b + 1}: play them in one bow` : 'Slur', true);
@@ -4925,18 +5356,24 @@ function drawScan() {
 
 function scanView() {
   const fileIn = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: e => { scanOpenFile(e.target.files[0]); e.target.value = ''; } });
+  // The phone's own camera app takes full-resolution photos: several times the pixels of the
+  // live video, and too few pixels per staff space is what misreads notes most.
+  const shootIn = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: e => { scanOpenFile(e.target.files[0]); e.target.value = ''; } });
   const err = SCAN.error ? h('p', { class: 'scan-error' }, SCAN.error) : null;
   const more = SCAN.parts.length > 0;
   const root = h('div');
   const intro = h('div', { class: 'card' },
     h('h2', {}, 'Scan sheet music'),
     h('p', { class: 'muted small', style: 'margin-top:0' },
-      'Hold printed music up to the camera, or choose a photo. Treble clef, one melody. The music is found and straightened by itself; a green frame shows what was found. Scan a bar or two at a time, close up: ',
+      SCAN_MOBILE ? 'Take a photo of the music (most accurate), use the live camera, or choose a photo. Treble clef, one melody.' : 'Hold printed music up to the camera, or choose a photo. Treble clef, one melody.',
+      ' The music is found and straightened by itself; a green frame shows what was found. Scan a bar or two at a time, close up: ',
       'each scan is added to the end, and bars scanned twice are only counted once. The result opens in the Editor so you can fix what was misread.'),
     err,
     SCAN.stage === 'start' || SCAN.stage === 'crop' || SCAN.stage === 'result'
       ? h('div', { class: 'row' },
-        h('button', { class: 'primary', onclick: () => scanStartCamera() }, more ? '📷 Scan the next bars' : '📷 Start camera'),
+        SCAN_MOBILE ? h('button', { class: 'primary', onclick: () => shootIn.click(), title: 'Uses the camera app at full resolution: the most accurate way to scan' }, more ? '📸 Photo of the next bars' : '📸 Take a photo') : null,
+        SCAN_MOBILE ? shootIn : null,
+        h('button', { class: SCAN_MOBILE ? '' : 'primary', onclick: () => scanStartCamera() }, more ? '📷 Scan the next bars' : '📷 Start camera'),
         h('button', { onclick: () => fileIn.click() }, more ? '🖼 Add a photo…' : '🖼 Choose a photo…'), fileIn,
         more ? h('span', { class: 'spacer' }) : null,
         more ? armedButton('Start over', 'Throw away all scanned parts?', scanStartOver) : null) : null);
@@ -4994,7 +5431,7 @@ function scanView() {
       h('p', { class: 'muted small', style: 'margin-top:0' },
         `${lines} line${lines === 1 ? '' : 's'} of music${SCAN.parts.length > 1 ? ` from ${SCAN.parts.length} scans` : ''}`,
         skipped ? ` (${skipped} repeated bar${skipped === 1 ? '' : 's'} left out)` : '',
-        ` · ${pretty(keyName(p.fifths))} major · ${p.beats}/${p.beatType}${SCAN.parts.some(q => q.res.time) ? '' : ' (guessed)'}`),
+        ` · ${pretty(keyName(p.fifths))} major · ${p.beats}/${p.beatType}${SCAN.parts.some(q => q.piece.timeFound) ? '' : ' (guessed)'}`),
       warnings.length ? h('ul', { class: 'scan-warn small' }, warnings.map(w => h('li', {}, w))) : null,
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: scanToEditor }, '✎ Open in the Editor'),
