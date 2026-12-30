@@ -100,6 +100,13 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px; padding-bottom: 40px; }
 .score-wrap .empty { padding: 30px; text-align: center; color: var(--muted); }
 .road { display: block; width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #0b0d12; }
 .road + .score-wrap { margin-top: 10px; }
+.road { cursor: grab; touch-action: none; }
+.road:active { cursor: grabbing; }
+.score-wrap.jump { cursor: pointer; }
+.scrub { display: flex; align-items: center; gap: 4px; margin: 4px 0 8px; }
+.scrub input { flex: 1; min-width: 80px; height: 32px; accent-color: var(--accent); }
+.scrub button { padding: 6px 12px; font-size: 18px; line-height: 1; }
+.scrub span { min-width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
 /* Live pitch on the staff: a line across the current system, nudged above/below the target
    notehead by how sharp/flat you are. Dashed with the played note's name when you're a whole
    note or more away (usually the wrong string or finger). */
@@ -1555,13 +1562,15 @@ function newSection() {
   D.lineStarts = (p.lineStarts || []).map(i => i - (D.from - 1)).filter(i => i > 0 && i < D.measureLengths.length);
   D.slurs = (p.slurs || []).filter(x => x.start >= s && x.stop < e).map(x => ({ start: x.start - s, stop: x.stop - s }));
   D.finished = null;
+  D.at = 0;
   resetRun();
   renderView();
 }
 
+/** Back to where this run starts: the first note, or the place you scrubbed to (D.at). */
 function resetRun() {
   D.states = D.notes.map(n => (n.isRest ? 'rest' : 'upcoming'));
-  D.i = 0; D.cursor = -1; D.running = null; D.lastLine = -1;
+  D.i = D.at || 0; D.skipped = D.i > 0; D.cursor = -1; D.running = null; D.lastLine = -1;
   D.clean = 0; D.retry = 0; D.missed = 0;
   resetNote();
   skipRests();
@@ -1678,18 +1687,20 @@ async function startTimeline(demo) {
   Sound.ctx();
   const mpb = 60000 / D.bpm;
   const barBeats = barBeatsOf(D.piece);
-  const countIn = demo ? 0 : Math.ceil(barBeats);
   D.starts = [];
   let beat = 0;
   for (const n of D.notes) { D.starts.push(beat); beat += noteBeats(n); }
   D.totalBeats = beat;
   D.mpb = mpb;
-  D.t0 = performance.now() + 400 + countIn * mpb;
+  // t0 is when beat 0 would sound. Starting further in, it lies before now; playing starts at playT.
+  const at = D.at, from = D.starts[at], first = demo ? from : Math.floor(from) - Math.ceil(barBeats);
+  D.t0 = performance.now() + 400 - first * mpb;
+  D.playT = D.t0 + from * mpb;
   D.endT = D.t0 + beat * mpb + 200;
-  for (let b = -countIn; b < Math.ceil(beat); b++) Sound.click(D.t0 + b * mpb, mod(b, barBeats) === 0);
-  if (demo) Sound.playNotes(D.notes, D.slurs, D.bpm, D.t0);
+  for (let b = Math.ceil(first); b < Math.ceil(beat); b++) Sound.click(D.t0 + b * mpb, mod(b, barBeats) === 0);
+  if (demo) Sound.playNotes(D.notes.slice(at), D.slurs.filter(x => x.start >= at).map(x => ({ start: x.start - at, stop: x.stop - at })), D.bpm, D.playT);
   D.acc = D.notes.map(() => ({ green: 0, close: 0 }));
-  D.done = D.notes.map(n => n.isRest);
+  D.done = D.notes.map((n, i) => n.isRest || i < at);
   D.running = demo ? 'demo' : 'tempo';
   Scoring.active = !demo;
   D.cursor = -1;
@@ -1703,7 +1714,7 @@ function tick() {
   const now = performance.now();
   const beat = (now - D.t0) / D.mpb;
   let cur = -1;
-  for (let i = 0; i < D.notes.length; i++) { if (D.starts[i] <= beat + 1e-6) cur = i; else break; }
+  if (now >= D.playT) for (let i = D.at; i < D.notes.length; i++) { if (D.starts[i] <= beat + 1e-6) cur = i; else break; }
   let dirty = false;
   if (D.running === 'tempo') {
     // A note is marked once its time is over: mostly in tune = clean, close = amber, else missed.
@@ -1740,7 +1751,7 @@ function tick() {
 function tempoFrame(dt, now) {
   const i = D.cursor;
   const n = i >= 0 ? D.notes[i] : null;
-  if (!n || n.isRest || D.done[i] || now < D.t0) return tunerGrade(dt);
+  if (!n || n.isRest || D.done[i] || now < D.playT) return tunerGrade(dt);
   if (!Live.valid) { setLive(null); hideLine(); return { state: Live.silent ? 'silence' : 'nopitch', target: spelled(n) }; }
   const r = liveReading(n, dt);
   if (r.state === 'green') D.acc[i].green += dt;
@@ -1757,6 +1768,7 @@ function listen() {
   startTimeline(true);
 }
 function restartRun() {
+  D.at = 0;
   if (D.mode === 'tempo') return startTimeline(false);
   D.finished = null;
   if (Mic.on) beginWait(); else { stopRun(); resetRun(); renderView(); }
@@ -1768,15 +1780,17 @@ function finishRun() {
   D.running = null;
   Scoring.active = false;
   hideLine();
-  const total = pitchedCount() || 1;
+  // After jumping around, only the notes actually played count.
+  const total = (D.skipped ? D.clean + D.retry + D.missed : pitchedCount()) || 1;
   const res = { mode, bpm: D.bpm, clean: D.clean, retry: D.retry, missed: D.missed, total,
     score: Math.floor(Scoring.score), bestMult: Scoring.bestMult };
   res.acc = mode === 'wait' ? D.clean / total : (D.clean + 0.5 * D.retry) / total;
   res.pass = res.acc >= PASS_ACC;
   // Practising a few bars counts as practice time, not as a pass.
-  res.partial = D.from !== 1 || D.to !== D.nBars;
+  res.partial = D.skipped || D.from !== 1 || D.to !== D.nBars;
   res.newBest = Store.record(D.key, res.partial ? { ...res, pass: false } : res);
   D.finished = res;
+  D.at = 0;
   drawScore();
   // Wait for me starts over from the top right away; the results stay on screen above the music.
   if (mode === 'wait' && Mic.on) {
@@ -1786,6 +1800,112 @@ function finishRun() {
     D.restarted = true;
   }
   renderView();
+}
+
+/* ---------- Scrubbing: move to any place in the piece, in every way of playing ---------- */
+/** The first note to play at or after i (the last one, if only rests follow). */
+function playableFrom(i) {
+  i = clamp(i, 0, D.notes.length - 1);
+  for (let j = i; j < D.notes.length; j++) if (!D.notes[j].isRest) return j;
+  while (i > 0 && D.notes[i].isRest) i--;
+  return i;
+}
+function noteStarts() {
+  let beat = 0;
+  return D.notes.map(n => { const b = beat; beat += noteBeats(n); return b; });
+}
+function noteAtBeat(beat) {
+  const starts = noteStarts();
+  let i = 0;
+  while (i + 1 < starts.length && starts[i + 1] <= beat + 1e-6) i++;
+  return i;
+}
+/** The note the run is at now, and the index of the first note of each bar. */
+const herePos = () => clamp(D.running === 'tempo' || D.running === 'demo' ? (D.cursor < 0 ? D.at : D.cursor) : D.i, 0, D.notes.length - 1);
+function barStarts() { let k = 0; return D.measureLengths.map(len => { const b = k; k += len; return b; }); }
+const barIndexOf = i => { const bs = barStarts(); let b = 0; while (b + 1 < bs.length && bs[b + 1] <= i) b++; return b; };
+
+/**
+ * Moves to note i without playing on. Wait for me stays running, and simply waits on that note.
+ * Listen and In tempo stop; scrubEnd() starts them again from there.
+ */
+function scrubTo(i) {
+  if (!D || !D.notes.length) return;
+  i = playableFrom(i);
+  if (D.running === 'wait') {
+    if (i === D.i) return;
+    // What was already played stays marked, except from here on: that is about to be played again.
+    D.states = D.states.map((s, k) => (D.notes[k].isRest ? 'rest' : k >= i || k === D.i ? 'upcoming' : s));
+    D.i = i;
+    D.skipped = true;
+    D.states[i] = 'current';
+    resetNote();
+    hideLine();
+  } else {
+    if (D.running) { D.resume = D.running; stopRun(); } else if (i === D.i && !D.finished) return;
+    if (D.finished) { D.finished = null; D.rerender = true; }
+    D.at = i;
+    resetRun();
+  }
+  drawScore();
+  drawStatus();
+}
+function scrubEnd() {
+  if (!D) return;
+  const resume = D.resume, rerender = D.rerender;
+  D.resume = null; D.rerender = false;
+  if (resume) startTimeline(resume === 'demo');
+  else if (rerender) renderView();
+}
+/** Back or on by bars. "Back" first goes to the start of this bar, as a music player does. */
+function scrubBars(n) {
+  const bs = barStarts(), i = herePos(), b = barIndexOf(i);
+  const to = n < 0 && i > playableFrom(bs[b]) ? b + n + 1 : b + n;
+  if (to >= bs.length) return;
+  scrubTo(bs[Math.max(0, to)]);
+  scrubEnd();
+}
+function scrubNotes(n) {
+  let i = herePos() + n;
+  while (i > 0 && i < D.notes.length && D.notes[i].isRest) i += n;
+  if (i < 0 || i >= D.notes.length) return;
+  scrubTo(i);
+  scrubEnd();
+}
+/** A click in the music: the nearest note on that line. */
+function noteAtPointer(e) {
+  const wrap = document.getElementById('score'), lay = D && D.layout;
+  if (!wrap || !lay) return -1;
+  const r = wrap.getBoundingClientRect(), k = lay.scale || 1;
+  const x = (e.clientX - r.left + wrap.scrollLeft) / k, y = (e.clientY - r.top + wrap.scrollTop) / k;
+  let best = -1, bd = Infinity;
+  lay.vexNotes.forEach((vn, i) => {
+    const L = vn && lay.lines[lay.lineOf[i]];
+    if (!L || y < L.y || y >= L.y + SYS_H) return;
+    const dx = Math.abs(vn.getAbsoluteX() - x);
+    if (dx < bd) { bd = dx; best = i; }
+  });
+  return best;
+}
+function scrubBar() {
+  const starts = noteStarts(), btn = (label, title, onclick) => h('button', { class: 'ghost', title, 'aria-label': title, onclick }, label);
+  return h('div', { class: 'scrub' },
+    btn('⏮', 'To the start', () => { scrubTo(0); scrubEnd(); }),
+    btn('‹', 'Back one bar (keyboard: ←)', () => scrubBars(-1)),
+    h('input', { type: 'range', id: 'scrub', min: 0, max: starts[starts.length - 1], step: 'any', value: starts[herePos()], 'aria-label': 'Place in the piece',
+      oninput: e => { D.scrubbing = true; scrubTo(noteAtBeat(+e.target.value)); },
+      onchange: () => { D.scrubbing = false; scrubEnd(); paintScrub(); } }),
+    btn('›', 'On one bar (keyboard: →)', () => scrubBars(1)),
+    h('span', { class: 'muted small', id: 'scrub-bar' }));
+}
+function paintScrub() {
+  const el = document.getElementById('scrub'), out = document.getElementById('scrub-bar');
+  if (!el || !D || !D.notes.length) return;
+  const i = herePos();
+  if (!D.scrubbing) { const v = String(noteStarts()[i]); if (el.value !== v) el.value = v; }
+  const label = `Bar ${D.from + barIndexOf(i)} of ${D.nBars}`;
+  if (out.textContent !== label) out.textContent = label;
+  el.setAttribute('aria-valuetext', label);
 }
 
 /* ---------- The live pitch line on the staff ---------- */
@@ -1839,6 +1959,7 @@ function drawScore() {
 }
 
 function drawStatus(now) {
+  paintScrub();
   const el = document.getElementById('status');
   if (!el || !D) return;
   let html = '';
@@ -1849,7 +1970,7 @@ function drawStatus(now) {
     html = `Play <b>${spelled(n)}</b>${n.position === 3 ? ' (3rd position)' : ''} · note ${pos} / ${pitchedCount()}` +
       (pct > 0 ? ` · holding ${pct}%` : '') + (D.retry ? ` · ${D.retry} not first time` : '') + (D.missed ? ` · ${D.missed} skipped` : '');
   } else if (D.running === 'tempo' || D.running === 'demo') {
-    if (now && now < D.t0) html = `Count-in: <b>${Math.ceil((D.t0 - now) / D.mpb)}</b>`;
+    if (now && now < D.playT) html = D.running === 'demo' ? 'Listening…' : `Count-in: <b>${Math.ceil((D.playT - now) / D.mpb)}</b>`;
     else html = D.running === 'demo' ? 'Listening…' : 'Play!' + (n && !n.isRest ? ` <b>${spelled(n)}</b>` : '');
   } else if (!D.finished) {
     html = D.mode === 'tempo' ? `Press <b>Start</b>. You get one bar of count-in at ${D.bpm} bpm.`
@@ -1935,9 +2056,11 @@ function drillView() {
   // Results go above the music: the music fills the space down to the bottom of the window.
   if (D.finished) root.append(resultsCard(D.finished));
   root.append(h('div', { class: 'status', id: 'status' }));
+  root.append(scrubBar());
   const view = settings.practiceView;
-  if (view === 'road' || view === 'both') root.append(h('canvas', { class: 'road', id: 'road', role: 'img', 'aria-label': 'The four strings G, D, A and E, with the coming notes as finger numbers', ...(view === 'road' ? { 'data-halo': '' } : {}) }));
-  if (view !== 'road') root.append(h('div', { class: 'score-wrap', id: 'score', 'data-halo': '' }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span'))));
+  if (view === 'road' || view === 'both') root.append(h('canvas', { class: 'road', id: 'road', role: 'img', 'aria-label': 'The four strings G, D, A and E, with the coming notes as finger numbers', ...(view === 'road' ? { 'data-halo': '' } : {}),
+    title: 'Drag to move through the piece', onpointerdown: e => Road.grab(e), onpointermove: e => Road.drag(e), onpointerup: e => Road.drop(e), onpointercancel: e => Road.drop(e) }));
+  if (view !== 'road') root.append(h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: 'Click a note to go there', onclick: e => { const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span'))));
   return root;
 }
 
@@ -1952,7 +2075,7 @@ const ROAD_EYE = 3.2;  // from the eye to the play line: smaller = steeper persp
 const ROAD_CALM = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const Road = {
-  canvas: null, raf: 0, pos: 0, last: 0, sig: '', notes: null, plan: null, w: 0, h: 0,
+  canvas: null, raf: 0, pos: 0, last: 0, sig: '', notes: null, plan: null, held: null, w: 0, h: 0,
 
   /** Called after each render of the practice page; runs until its canvas leaves the page. */
   start() {
@@ -1961,6 +2084,7 @@ const Road = {
     if (!this.canvas || !D) return;
     this.sig = '';
     this.last = 0;
+    this.held = null;
     this.fit();
     this.raf = requestAnimationFrame(t => this.frame(t));
   },
@@ -1978,6 +2102,31 @@ const Road = {
     c.width = Math.round(this.w * k); c.height = Math.round(hh * k);
     this.k = k;
     this.sig = '';
+  },
+
+  /** Dragging the road: pull it towards you to go on, push it away to go back. */
+  grab(e) {
+    if (!this.plan || e.button > 0) return;
+    this.held = { y: e.clientY, from: this.pos, pos: this.pos, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  },
+  drag(e) {
+    const g = this.held;
+    if (!g) return;
+    const dy = e.clientY - g.y;
+    if (!g.moved && Math.abs(dy) < 5) return;
+    g.moved = true;
+    // At the play line the road follows the finger exactly.
+    const { starts, stretch } = this.plan, perBeat = this.h * 0.76 / ROAD_EYE * stretch;
+    g.pos = clamp(g.from + dy / perBeat, 0, starts[starts.length - 1]);
+    let i = noteAtBeat(g.pos);
+    if (i + 1 < starts.length && starts[i + 1] - g.pos < g.pos - starts[i]) i++;
+    scrubTo(i);
+  },
+  drop() {
+    const g = this.held;
+    this.held = null;
+    if (g && g.moved) scrubEnd();
   },
 
   /** Where each note and bar starts, in beats, and how each note is fingered. */
@@ -2006,9 +2155,10 @@ const Road = {
     this.makePlan();
     const dt = this.last ? Math.min(100, t - this.last) : 0;
     this.last = t;
-    if (D.running === 'tempo' || D.running === 'demo') this.pos = Math.min(this.plan.total, (performance.now() - D.t0) / D.mpb);
+    if (this.held) this.pos = this.held.pos;
+    else if (D.running === 'tempo' || D.running === 'demo') this.pos = Math.min(this.plan.total, (performance.now() - D.t0) / D.mpb);
     else {
-      const to = D.running === 'wait' && D.i < D.notes.length ? this.plan.starts[D.i] : 0;
+      const to = !D.finished && D.i < D.notes.length && (D.running || D.at) ? this.plan.starts[D.i] : 0;
       this.pos = ROAD_CALM || Math.abs(to - this.pos) < 0.004 ? to : this.pos + (to - this.pos) * (1 - Math.exp(-dt / 90));
     }
     const sounding = !!D.liveState && !ROAD_CALM;
@@ -5786,6 +5936,10 @@ function onKeyDown(e) {
     e.preventDefault();
     if (D.running === 'wait' || D.running === 'tempo') { stopRun(); resetRun(); renderView(); }
     else if (D.mode === 'wait') beginWait(); else startTimeline(false);
+  } else if ((k === 'arrowleft' || k === 'arrowright') && e.target.type !== 'range') {
+    e.preventDefault();
+    const n = k === 'arrowleft' ? -1 : 1;
+    if (e.shiftKey) scrubNotes(n); else scrubBars(n);
   } else if (k === 'l') listen();
   else if (k === 'r') restartRun();
 }
