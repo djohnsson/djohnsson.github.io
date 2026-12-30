@@ -99,7 +99,23 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px; padding-bottom: 40px; }
 .score-wrap svg { display: block; }
 .score-wrap .empty { padding: 30px; text-align: center; color: var(--muted); }
 .road { display: block; width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #0b0d12; }
-.road + .score-wrap { margin-top: 10px; }
+.road-box { position: relative; }
+.road-box > button { position: absolute; top: 8px; right: 8px; padding: 4px 10px; font-size: 20px; line-height: 1.2; background: rgba(26,29,36,.8); }
+.road-box + .score-wrap { margin-top: 10px; }
+/* The 3D strings over the whole window. Hiding the header and dock lets it cover them without a z-index race. */
+body.full { overflow: hidden; }
+body.full header.top, body.full #dock { display: none; }
+.road-full { position: fixed; inset: 0; display: flex; flex-direction: column; background: #0b0d12;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) calc(10px + env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px)); }
+.road-full > * { flex: none; }
+.road-full .road { flex: 1 1 0; min-height: 0; border: 0; }
+.road-full .status { margin: 4px 0; text-align: center; }
+.road-full .hud { margin: 0; gap: 14px; }
+.road-full .hud b { font-size: 16px; }
+.road-full .scrub { margin: 0; }
+.road-full .results { margin-bottom: 0; max-height: 45vh; overflow: auto; }
+.road-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 30vw; }
+@media (max-width: 760px), (max-height: 480px) { .road-full .road-title, .road-full .hud span { display: none; } .road-full button { padding: 5px 9px; } }
 .road { cursor: grab; touch-action: none; }
 .road:active { cursor: grabbing; }
 .score-wrap.jump { cursor: pointer; }
@@ -1997,7 +2013,70 @@ const hud = () => h('div', { class: 'hud' },
   h('div', {}, h('span', {}, 'Score'), h('b', { 'data-hud': 'score' }, Math.floor(Scoring.score))),
   h('div', {}, h('span', {}, 'Multiplier'), h('b', { 'data-hud': 'mult' }, '×' + Scoring.mult)));
 
+const modeSwitch = () => {
+  return h('div', { class: 'seg' }, ['wait', 'tempo'].map(m => h('button', {
+    class: D.mode === m ? 'sel' : '', title: m === 'wait' ? 'The music waits on each note until you play it in tune' : 'Play in time with the metronome',
+    onclick: () => { stopRun(); D.mode = m; D.finished = null; resetRun(); renderView(); if (m === 'wait' && Mic.on) beginWait(); } },
+  m === 'wait' ? 'Wait for me' : 'In tempo')));
+};
+const listenButton = () => {
+  const busy = D.running === 'tempo';
+  return D.running === 'demo'
+    ? h('button', { class: 'on', onclick: listen, title: 'Keyboard: L' }, '■ Stop')
+    : h('button', { disabled: busy, onclick: listen, title: 'Hear it played at this tempo (keyboard: L)' }, '▶ Listen');
+};
+function startButton() {
+  const busy = D.running === 'tempo' || D.running === 'demo';
+  if (D.mode === 'wait') {
+    return (D.running === 'wait'
+      ? h('button', { class: 'primary', onclick: () => { stopRun(); resetRun(); renderView(); }, title: 'Keyboard: Space' }, '■ Stop')
+      : h('button', { class: 'primary', disabled: busy, onclick: beginWait, title: 'Keyboard: Space' }, '🎤 Start'));
+  } else {
+    return (D.running === 'tempo'
+      ? h('button', { class: 'primary', onclick: () => { stopRun(); resetRun(); renderView(); }, title: 'Keyboard: Space' }, '■ Stop')
+      : h('button', { class: 'primary', disabled: D.running === 'demo', onclick: () => startTimeline(false), title: 'Keyboard: Space' }, '🎤 Start'));
+  }
+}
+
+/* ---------- 3D strings on the whole screen ---------- */
+let roadFull = false;
+const fullElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+/**
+ * The page itself goes fullscreen, not the canvas: the canvas is rebuilt on every render, and the
+ * browser leaves fullscreen when its element goes away. iPhones have no fullscreen for pages, so
+ * there (or when it's refused) the view just fills the window.
+ */
+function setRoadFull(on) {
+  if (on === roadFull) return;
+  roadFull = on;
+  const root = document.documentElement;
+  try {
+    const p = on ? (root.requestFullscreen || root.webkitRequestFullscreen || (() => {})).call(root)
+      : fullElement() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : null;
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* fills the window instead */ }
+  if (currentView === 'drill' && D) { D.lastLine = -1; renderView(); }
+}
+/** Escape, or the system's own way out, closes the view as well. */
+function fullscreenChanged() { if (roadFull && !fullElement()) setRoadFull(false); }
+
+const roadCanvas = () => h('canvas', { class: 'road', id: 'road', role: 'img', 'aria-label': 'The four strings G, D, A and E, with the coming notes as finger numbers',
+  ...(roadFull || settings.practiceView === 'road' ? { 'data-halo': '' } : {}),
+  title: 'Drag to move through the piece', onpointerdown: e => Road.grab(e), onpointermove: e => Road.drag(e), onpointerup: e => Road.drop(e), onpointercancel: e => Road.drop(e) });
+
+function roadFullView() {
+  return h('div', { class: 'road-full' },
+    h('div', { class: 'row' },
+      h('button', { onclick: () => setRoadFull(false), title: 'Leave fullscreen (keyboard: F or Esc)', 'aria-label': 'Leave fullscreen' }, '✕'),
+      h('b', { class: 'road-title' }, D.level.name), h('span', { class: 'spacer' }), hud(), modeSwitch(), listenButton(), startButton()),
+    D.finished ? resultsCard(D.finished) : null,
+    h('div', { class: 'status', id: 'status' }),
+    roadCanvas(),
+    scrubBar());
+}
+
 function drillView() {
+  if (roadFull) return roadFullView();
   const { track, level, idx } = D;
   const rec = Store.level(D.key);
   const root = h('div');
@@ -2019,10 +2098,7 @@ function drillView() {
 
   const busy = D.running === 'tempo' || D.running === 'demo';
   const controls = h('div', { class: 'row', style: 'margin-top:12px' });
-  controls.append(h('div', { class: 'seg' }, ['wait', 'tempo'].map(m => h('button', {
-    class: D.mode === m ? 'sel' : '', title: m === 'wait' ? 'The music waits on each note until you play it in tune' : 'Play in time with the metronome',
-    onclick: () => { stopRun(); D.mode = m; D.finished = null; resetRun(); renderView(); if (m === 'wait' && Mic.on) beginWait(); } },
-  m === 'wait' ? 'Wait for me' : 'In tempo'))));
+  controls.append(modeSwitch());
   const bpmOut = h('span', { style: 'min-width:60px' }, `${D.bpm} bpm`);
   controls.append(h('label', { class: 'row' }, 'Tempo', h('input', { type: 'range', min: 30, max: 160, step: 5, value: D.bpm, disabled: busy,
     oninput: e => { D.bpm = +e.target.value; bpmOut.textContent = `${D.bpm} bpm`; drawStatus(); } }), bpmOut));
@@ -2036,21 +2112,11 @@ function drillView() {
     h('button', { class: settings.practiceView === v ? 'sel' : '', title, onclick: () => { settings.practiceView = v; Store.save(); D.lastLine = -1; renderView(); } }, label))));
   controls.append(h('span', { class: 'spacer' }));
   if (theoryId && Store.data.theorySeen[theoryId] && !D.showTheory) controls.append(h('button', { onclick: () => { D.showTheory = true; renderView(); } }, '? Theory'));
-  controls.append(D.running === 'demo'
-    ? h('button', { class: 'on', onclick: listen, title: 'Keyboard: L' }, '■ Stop')
-    : h('button', { disabled: D.running === 'tempo', onclick: listen, title: 'Hear it played at this tempo (keyboard: L)' }, '▶ Listen'));
+  controls.append(listenButton());
   controls.append(h('button', { onclick: restartRun, title: 'Start over (keyboard: R)' }, '↺ Restart'));
   controls.append(h('button', { onclick: () => editLevel(D.track.id, D.level), title: D.level.mine ? 'Edit this piece' : 'Edit a copy in the editor' }, '✎ Edit'));
   if (idx + 1 < track.levels.length) controls.append(h('button', { onclick: () => openLevel(track.id, idx + 1) }, 'Next →'));
-  if (D.mode === 'wait') {
-    controls.append(D.running === 'wait'
-      ? h('button', { class: 'primary', onclick: () => { stopRun(); resetRun(); renderView(); }, title: 'Keyboard: Space' }, '■ Stop')
-      : h('button', { class: 'primary', disabled: busy, onclick: beginWait, title: 'Keyboard: Space' }, '🎤 Start'));
-  } else {
-    controls.append(D.running === 'tempo'
-      ? h('button', { class: 'primary', onclick: () => { stopRun(); resetRun(); renderView(); }, title: 'Keyboard: Space' }, '■ Stop')
-      : h('button', { class: 'primary', disabled: D.running === 'demo', onclick: () => startTimeline(false), title: 'Keyboard: Space' }, '🎤 Start'));
-  }
+  controls.append(startButton());
   root.append(controls);
 
   // Results go above the music: the music fills the space down to the bottom of the window.
@@ -2058,8 +2124,8 @@ function drillView() {
   root.append(h('div', { class: 'status', id: 'status' }));
   root.append(scrubBar());
   const view = settings.practiceView;
-  if (view === 'road' || view === 'both') root.append(h('canvas', { class: 'road', id: 'road', role: 'img', 'aria-label': 'The four strings G, D, A and E, with the coming notes as finger numbers', ...(view === 'road' ? { 'data-halo': '' } : {}),
-    title: 'Drag to move through the piece', onpointerdown: e => Road.grab(e), onpointermove: e => Road.drag(e), onpointerup: e => Road.drop(e), onpointercancel: e => Road.drop(e) }));
+  if (view === 'road' || view === 'both') root.append(h('div', { class: 'road-box' }, roadCanvas(),
+    h('button', { onclick: () => setRoadFull(true), title: 'Fullscreen (keyboard: F)', 'aria-label': 'Show the 3D strings in fullscreen' }, '⛶')));
   if (view !== 'road') root.append(h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: 'Click a note to go there', onclick: e => { const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span'))));
   return root;
 }
@@ -2093,10 +2159,11 @@ const Road = {
   fit() {
     const c = this.canvas;
     if (!c || !c.isConnected) return;
+    if (roadFull) c.style.height = '';
     const dock = document.getElementById('dock');
     const room = window.innerHeight - (c.getBoundingClientRect().top + window.scrollY) - (dock.hidden ? 0 : dock.offsetHeight) - 16;
-    const hh = Math.round(settings.practiceView === 'both' ? clamp(room * 0.55, 230, 460) : clamp(room, 300, 680));
-    c.style.height = hh + 'px';
+    const hh = roadFull ? Math.max(120, c.clientHeight) : Math.round(settings.practiceView === 'both' ? clamp(room * 0.55, 230, 460) : clamp(room, 300, 680));
+    if (!roadFull) c.style.height = hh + 'px';
     const k = Math.min(2, window.devicePixelRatio || 1);
     this.w = c.clientWidth; this.h = hh;
     c.width = Math.round(this.w * k); c.height = Math.round(hh * k);
@@ -2152,6 +2219,8 @@ const Road = {
   frame(t) {
     if (!this.canvas || !this.canvas.isConnected || !D) return;
     this.raf = requestAnimationFrame(q => this.frame(q));
+    // In fullscreen the canvas takes the space the rest leaves, which changes with the text above it.
+    if (roadFull && (this.canvas.clientHeight !== this.h || this.canvas.clientWidth !== this.w) && this.canvas.clientHeight >= 120) this.fit();
     this.makePlan();
     const dt = this.last ? Math.min(100, t - this.last) : 0;
     this.last = t;
@@ -2173,7 +2242,7 @@ const Road = {
 
   draw(cx, W, H, t) {
     const { items, bars, stretch } = this.plan, pos = this.pos;
-    const yFar = H * 0.02, yPlay = H * 0.78, half = Math.min(W * 0.46, H * 0.66, 360);
+    const yFar = H * 0.02, yPlay = H * 0.78, half = Math.min(W * 0.46, H * 0.66, roadFull ? 640 : 360);
     const scale = z => ROAD_EYE / (ROAD_EYE + z);
     const Y = z => yFar + (yPlay - yFar) * scale(z);
     const X = (u, z) => W / 2 + u * half * scale(z);          // u: -1..1 across the fingerboard
@@ -5862,6 +5931,7 @@ function renderView() {
   const view = document.getElementById('view');
   view.innerHTML = '';
   for (const b of document.querySelectorAll('[data-nav]')) b.classList.toggle('primary', b.dataset.nav === currentView);
+  document.body.classList.toggle('full', roadFull && currentView === 'drill' && !!D);
   renderDock();
   if (currentView === 'home') view.append(homeView());
   else if (currentView === 'drill' && D) { view.append(drillView()); drawStatus(); Road.start(); drawScore(); }
@@ -5878,7 +5948,7 @@ function renderView() {
 }
 
 function go(v) {
-  if (v !== 'drill') { stopRun(); D = null; }
+  if (v !== 'drill') { stopRun(); D = null; setRoadFull(false); }
   // The recorder hangs off the microphone, which other pages keep running.
   if (v !== 'record') REC.stop();
   if (v !== 'scan') scanStop();
@@ -5940,7 +6010,9 @@ function onKeyDown(e) {
     e.preventDefault();
     const n = k === 'arrowleft' ? -1 : 1;
     if (e.shiftKey) scrubNotes(n); else scrubBars(n);
-  } else if (k === 'l') listen();
+  } else if (k === 'f' && (roadFull || settings.practiceView !== 'score')) setRoadFull(!roadFull);
+  else if (k === 'escape' && roadFull) setRoadFull(false);
+  else if (k === 'l') listen();
   else if (k === 'r') restartRun();
 }
 
@@ -5969,6 +6041,8 @@ function boot() {
     if (await Mic.start()) renderView();
   });
   window.addEventListener('keydown', onKeyDown);
+  document.addEventListener('fullscreenchange', fullscreenChanged);
+  document.addEventListener('webkitfullscreenchange', fullscreenChanged);
   let resizeT = null;
   window.addEventListener('resize', () => {
     Halo.resize();
