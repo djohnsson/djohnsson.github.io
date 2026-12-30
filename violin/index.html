@@ -2250,6 +2250,8 @@ const Road = {
       const prev = prevPitchedNote(D.notes, i), third = n.position === 3, was = !!prev && prev.position === 3;
       items.push({ i, beat: starts[i], len: noteBeats(n), ...violinFingering(n), name: spelled(n), shift: third && !was ? 'III' : !third && was ? 'I' : '' });
     });
+    // Legato: every note but the last of a slur leads on to the next one.
+    for (const sl of D.slurs || []) items.forEach((q, j) => { if (q.i >= sl.start && q.i < sl.stop && items[j + 1] && items[j + 1].i <= sl.stop) q.to = items[j + 1]; });
     // Room for the numbers of the short notes: all but the shortest tenth get a full head's length.
     const lens = items.map(q => q.len).sort((a, b) => a - b), stretch = clamp(1.1 / (lens[Math.floor(lens.length / 10)] || 1), 1, 3.2);
     this.plan = { starts, items, bars, total: beat, stretch };
@@ -2345,6 +2347,32 @@ const Road = {
       cx.lineWidth = 2.5; cx.strokeStyle = st.color; cx.stroke();
     });
 
+    /**
+     * An arch from one note to the next, standing over the road, with its shadow below. On one string
+     * it bulges to the left as well: straight along the string it would hide behind it.
+     */
+    const arch = (ua, za, ub, zb, alpha) => {
+      const side = Math.sign(ub - ua), a = ua + (side || -1) * 0.15, b = ub - (side || 1) * 0.15, N = 24;
+      const line = (rise, thick, color, al) => {
+        const pts = [];
+        for (let i = 0; i <= N; i++) {
+          const v = i / N, bow = 4 * v * (1 - v), z = za + (zb - za) * v, k = scale(z);
+          pts.push([X(a + (b - a) * v - (side ? 0 : 0.17 * bow), z), Y(z) - (R0 * 0.3 + rise * half * bow) * k, thick * half * k * (0.35 + 0.65 * bow)]);
+        }
+        const edge = pts.map(([x, y, w], i) => {
+          const p = pts[Math.max(0, i - 1)], q = pts[Math.min(N, i + 1)], l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+          return [x, y, -(q[1] - p[1]) / l * w, (q[0] - p[0]) / l * w];
+        });
+        cx.beginPath();
+        edge.forEach(([x, y, nx, ny], i) => (i ? cx.lineTo(x + nx, y + ny) : cx.moveTo(x + nx, y + ny)));
+        for (const [x, y, nx, ny] of edge.reverse()) cx.lineTo(x - nx, y - ny);
+        cx.closePath();
+        cx.globalAlpha = al * alpha; cx.fillStyle = color; cx.fill();
+      };
+      line(0, 0.014, '#000000', 0.45);
+      line(0.2, 0.018, '#f1f3f8', 0.9);
+    };
+
     // Notes, far ones first so near ones cover them.
     for (let j = items.length - 1; j >= 0; j--) {
       const q = items[j], z = (q.beat - pos) * stretch, end = z + q.len * stretch, isNow = q === now, st = ROAD_STRINGS[q.string], u = lane(q.string);
@@ -2357,6 +2385,10 @@ const Road = {
       if (b > a) { cx.globalAlpha = (over ? 0.15 : 0.4) * fade(a); quad(u, 0.075, a, b); cx.fillStyle = color; cx.fill(); }
       // While its time runs in tempo, the finger stays on the play line.
       const zh = isNow && z < 0 ? 0 : z;
+      if (q.to && !over) {
+        const zt = (q.to.beat - pos) * stretch;
+        if (zt > zh + 0.15 && zt < ROAD_FAR) arch(u, zh, lane(q.to.string), zt, fade(zt));
+      }
       if (zh < zNear * 0.8) continue;
       const k = scale(zh), x = X(u, zh), r = R0 * k, y = Y(zh), up = r * 0.3;
       cx.globalAlpha = (over ? clamp(1 + z * 1.6, 0, 1) * 0.6 : 1) * fade(zh);
