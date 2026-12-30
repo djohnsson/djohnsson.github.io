@@ -112,10 +112,13 @@ body.full header.top, body.full #dock { display: none; }
 .road-full .status { margin: 4px 0; text-align: center; }
 .road-full .hud { margin: 0; gap: 14px; }
 .road-full .hud b { font-size: 16px; }
-.road-full .scrub { margin: 0; }
+.road-full .score-wrap { margin-bottom: 4px; }
+.road-play { display: flex; align-items: center; gap: 8px; }
+.road-play .scrub { flex: 1; min-width: 0; margin: 0; }
 .road-full .results { margin-bottom: 0; max-height: 45vh; overflow: auto; }
 .road-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 30vw; }
 @media (max-width: 760px), (max-height: 480px) { .road-full .road-title, .road-full .hud span { display: none; } .road-full button { padding: 5px 9px; } }
+@media (max-width: 560px) { .road-play { flex-wrap: wrap; } .road-play .scrub { flex-basis: 100%; order: -1; } .road-play > button { flex: 1; } }
 .road { cursor: grab; touch-action: none; }
 .road:active { cursor: grabbing; }
 .score-wrap.jump { cursor: pointer; }
@@ -1529,6 +1532,8 @@ function renderScore(wrap, host, o) {
 
 /** Size the score box to the space left on screen, so the page itself doesn't need to scroll. */
 function fitScoreHeight(wrap) {
+  // In fullscreen the strings get most of the height; the current line is always scrolled into view.
+  if (roadFull) { wrap.style.maxHeight = Math.round(clamp(window.innerHeight * 0.34, 105, 320)) + 'px'; return; }
   const top = wrap.getBoundingClientRect().top + window.scrollY;
   const dock = document.getElementById('dock');
   const dockH = dock.hidden ? 0 : dock.offsetHeight;
@@ -1586,6 +1591,7 @@ function newSection() {
 /** Back to where this run starts: the first note, or the place you scrubbed to (D.at). */
 function resetRun() {
   D.states = D.notes.map(n => (n.isRest ? 'rest' : 'upcoming'));
+  D.paused = null;
   D.i = D.at || 0; D.skipped = D.i > 0; D.cursor = -1; D.running = null; D.lastLine = -1;
   D.clean = 0; D.retry = 0; D.missed = 0;
   resetNote();
@@ -1612,9 +1618,12 @@ function stopRun() {
 async function beginWait() {
   if (!(await Mic.start())) return;
   if (!D || currentView !== 'drill') return;
+  // After a pause it goes on where it was, with the notes and score so far.
+  const goOn = D.paused === 'wait';
   stopRun();
-  resetRun();
-  D.running = 'wait';
+  if (!goOn) resetRun();
+  D.paused = null;
+  D.running = D.last = 'wait';
   Scoring.active = true;
   renderView();
 }
@@ -1717,7 +1726,7 @@ async function startTimeline(demo) {
   if (demo) Sound.playNotes(D.notes.slice(at), D.slurs.filter(x => x.start >= at).map(x => ({ start: x.start - at, stop: x.stop - at })), D.bpm, D.playT);
   D.acc = D.notes.map(() => ({ green: 0, close: 0 }));
   D.done = D.notes.map((n, i) => n.isRest || i < at);
-  D.running = demo ? 'demo' : 'tempo';
+  D.running = D.last = demo ? 'demo' : 'tempo';
   Scoring.active = !demo;
   D.cursor = -1;
   D.states[D.i] = 'upcoming';
@@ -1758,7 +1767,7 @@ function tick() {
   if (dirty) drawScore();
   drawStatus(now);
   if (now > D.endT) {
-    if (D.running === 'demo') { stopRun(); resetRun(); renderView(); } else finishRun();
+    if (D.running === 'demo') { stopRun(); D.at = 0; resetRun(); renderView(); } else finishRun();
     return;
   }
   D.raf = requestAnimationFrame(tick);
@@ -1777,14 +1786,41 @@ function tempoFrame(dt, now) {
   return r;
 }
 
+/**
+ * Stops at the note being played, ready to go on from it. Wait for me keeps its marks and score;
+ * In tempo is graded from here on, since going on takes a new count-in.
+ */
+function pauseRun() {
+  const was = D.running;
+  if (!was) return;
+  D.at = playableFrom(herePos());
+  stopRun();
+  if (was === 'wait') { D.states[D.i] = 'current'; resetNote(); } else resetRun();
+  D.paused = was;
+  renderView();
+}
+/** Space: pause, or play on in the way last used (Listen to begin with). */
+function playPause() {
+  if (D.running) return pauseRun();
+  if (D.last === 'wait' && D.mode === 'wait') beginWait();
+  else startTimeline(!(D.last === 'tempo' && D.mode === 'tempo'));
+}
+/** The Start button: practise in the chosen mode, or pause it. */
+function practise() {
+  if (D.running === 'wait' || D.running === 'tempo') return pauseRun();
+  if (D.running) pauseRun();
+  if (D.mode === 'wait') beginWait(); else startTimeline(false);
+}
+
 /** Listen: the app plays the section (with the cursor following); pressing it again stops. */
 function listen() {
-  if (D.running === 'demo') { stopRun(); resetRun(); renderView(); return; }
+  if (D.running === 'demo') return pauseRun();
   if (D.running === 'tempo') return;
   startTimeline(true);
 }
 function restartRun() {
   D.at = 0;
+  D.paused = null;
   if (D.mode === 'tempo') return startTimeline(false);
   D.finished = null;
   if (Mic.on) beginWait(); else { stopRun(); resetRun(); renderView(); }
@@ -1988,6 +2024,8 @@ function drawStatus(now) {
   } else if (D.running === 'tempo' || D.running === 'demo') {
     if (now && now < D.playT) html = D.running === 'demo' ? 'Listening…' : `Count-in: <b>${Math.ceil((D.playT - now) / D.mpb)}</b>`;
     else html = D.running === 'demo' ? 'Listening…' : 'Play!' + (n && !n.isRest ? ` <b>${spelled(n)}</b>` : '');
+  } else if (D.paused) {
+    html = `Paused at <b>${n ? spelled(n) : 'the end'}</b>.`;
   } else if (!D.finished) {
     html = D.mode === 'tempo' ? `Press <b>Start</b>. You get one bar of count-in at ${D.bpm} bpm.`
       : 'Press <b>Start</b> to turn on the microphone. The music waits for you on every note.';
@@ -2022,21 +2060,12 @@ const modeSwitch = () => {
 const listenButton = () => {
   const busy = D.running === 'tempo';
   return D.running === 'demo'
-    ? h('button', { class: 'on', onclick: listen, title: 'Keyboard: L' }, '■ Stop')
-    : h('button', { disabled: busy, onclick: listen, title: 'Hear it played at this tempo (keyboard: L)' }, '▶ Listen');
+    ? h('button', { class: 'on', onclick: listen, title: 'Keyboard: Space' }, '⏸ Pause')
+    : h('button', { disabled: busy, onclick: listen, title: 'Hear it played at this tempo (keyboard: Space or L)' }, '▶ Listen');
 };
-function startButton() {
-  const busy = D.running === 'tempo' || D.running === 'demo';
-  if (D.mode === 'wait') {
-    return (D.running === 'wait'
-      ? h('button', { class: 'primary', onclick: () => { stopRun(); resetRun(); renderView(); }, title: 'Keyboard: Space' }, '■ Stop')
-      : h('button', { class: 'primary', disabled: busy, onclick: beginWait, title: 'Keyboard: Space' }, '🎤 Start'));
-  } else {
-    return (D.running === 'tempo'
-      ? h('button', { class: 'primary', onclick: () => { stopRun(); resetRun(); renderView(); }, title: 'Keyboard: Space' }, '■ Stop')
-      : h('button', { class: 'primary', disabled: D.running === 'demo', onclick: () => startTimeline(false), title: 'Keyboard: Space' }, '🎤 Start'));
-  }
-}
+const startButton = () => (D.running === 'wait' || D.running === 'tempo'
+  ? h('button', { class: 'primary', onclick: practise, title: 'Keyboard: Space' }, '⏸ Pause')
+  : h('button', { class: 'primary', disabled: D.running === 'demo', onclick: practise, title: 'Play it yourself (keyboard: S)' }, D.paused && D.paused !== 'demo' ? '🎤 Go on' : '🎤 Start'));
 
 /* ---------- 3D strings on the whole screen ---------- */
 let roadFull = false;
@@ -2064,15 +2093,26 @@ const roadCanvas = () => h('canvas', { class: 'road', id: 'road', role: 'img', '
   ...(roadFull || settings.practiceView === 'road' ? { 'data-halo': '' } : {}),
   title: 'Drag to move through the piece', onpointerdown: e => Road.grab(e), onpointermove: e => Road.drag(e), onpointerup: e => Road.drop(e), onpointercancel: e => Road.drop(e) });
 
+const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: 'Click a note to go there', onclick: e => { const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span')));
+
 function roadFullView() {
+  const notes = settings.practiceView === 'both';
   return h('div', { class: 'road-full' },
     h('div', { class: 'row' },
       h('button', { onclick: () => setRoadFull(false), title: 'Leave fullscreen (keyboard: F or Esc)', 'aria-label': 'Leave fullscreen' }, '✕'),
-      h('b', { class: 'road-title' }, D.level.name), h('span', { class: 'spacer' }), hud(), modeSwitch(), listenButton(), startButton()),
+      h('b', { class: 'road-title' }, D.level.name), h('span', { class: 'spacer' }), hud(), modeSwitch(),
+      h('button', { class: notes ? 'on' : '', 'aria-pressed': String(notes), title: 'Show the music under the strings (keyboard: N)', onclick: toggleFullNotes }, '♫ Notes')),
     D.finished ? resultsCard(D.finished) : null,
     h('div', { class: 'status', id: 'status' }),
     roadCanvas(),
-    scrubBar());
+    notes ? scoreBox() : null,
+    h('div', { class: 'road-play' }, listenButton(), startButton(), scrubBar()));
+}
+function toggleFullNotes() {
+  settings.practiceView = settings.practiceView === 'both' ? 'road' : 'both';
+  Store.save();
+  D.lastLine = -1;
+  renderView();
 }
 
 function drillView() {
@@ -2126,7 +2166,7 @@ function drillView() {
   const view = settings.practiceView;
   if (view === 'road' || view === 'both') root.append(h('div', { class: 'road-box' }, roadCanvas(),
     h('button', { onclick: () => setRoadFull(true), title: 'Fullscreen (keyboard: F)', 'aria-label': 'Show the 3D strings in fullscreen' }, '⛶')));
-  if (view !== 'road') root.append(h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: 'Click a note to go there', onclick: e => { const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span'))));
+  if (view !== 'road') root.append(scoreBox());
   return root;
 }
 
@@ -2261,7 +2301,7 @@ const Road = {
       cx.fillText(str, x, y);
     };
     cx.globalAlpha = 1;
-    cx.fillStyle = '#0b0d12';
+    cx.fillStyle = '#0b0d12'; // solid: the particle halo behind the page would distract from the numbers
     cx.fillRect(0, 0, W, H);
 
     // The fingerboard, disappearing into the dark.
@@ -6000,18 +6040,21 @@ function onKeyDown(e) {
     if (editorKey(e)) e.preventDefault();
     return;
   }
-  if (currentView !== 'drill' || !D || e.target.tagName === 'BUTTON' && e.key === ' ') return;
+  if (currentView !== 'drill' || !D) return;
   const k = e.key.toLowerCase();
   if (k === ' ') {
     e.preventDefault();
-    if (D.running === 'wait' || D.running === 'tempo') { stopRun(); resetRun(); renderView(); }
-    else if (D.mode === 'wait') beginWait(); else startTimeline(false);
+    // A button keeps focus after a click; Space is for playing, not for pressing it again (Enter does).
+    if (e.target.tagName === 'BUTTON') e.target.blur();
+    if (!e.repeat) playPause();
   } else if ((k === 'arrowleft' || k === 'arrowright') && e.target.type !== 'range') {
     e.preventDefault();
     const n = k === 'arrowleft' ? -1 : 1;
     if (e.shiftKey) scrubNotes(n); else scrubBars(n);
   } else if (k === 'f' && (roadFull || settings.practiceView !== 'score')) setRoadFull(!roadFull);
   else if (k === 'escape' && roadFull) setRoadFull(false);
+  else if (k === 'n' && roadFull) toggleFullNotes();
+  else if (k === 's') practise();
   else if (k === 'l') listen();
   else if (k === 'r') restartRun();
 }
