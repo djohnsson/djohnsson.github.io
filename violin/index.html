@@ -5351,7 +5351,7 @@ const OMR = {
 // read several times, from several camera frames or ink thresholds, and the reads vote note by note.
 const SCAN = { stage: 'start', stream: null, timer: null, photo: null, corners: null, error: null,
   meter: null, good: 0, auto: true, inkView: false, playing: null, drag: -1,
-  parts: [], cur: 0, target: null, combined: null, progress: '', hits: [], found: null,
+  parts: [], cur: 0, target: null, combined: null, saved: null, progress: '', hits: [], found: null,
   keep: true, mirror: true, mirrorAuto: true, deviceId: null, currentDevice: null, cameras: [], thumb: null, lastThumb: null, moved: true, still: 0 };
 const SCAN_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const SCAN_MAX_SIDE = 3000; // photos are scaled down to this; more pixels only slow the reading
@@ -5708,9 +5708,36 @@ function scanToEditor() {
   saveDraft();
   go('editor');
 }
+/**
+ * The scan as an entry in My pieces. Saving again updates that entry, also after scanning more bars,
+ * unless it was changed in the editor since: then those changes stay and new bars go in a new piece.
+ */
+function scanStore() {
+  const p = scanPiece(), pieces = Store.data.pieces, old = SCAN.saved && pieces.find(x => x.id === SCAN.saved.id);
+  const xml = notesToMusicXML(p);
+  let entry = old;
+  if (!old || xml !== SCAN.saved.xml) {
+    if (old && old.xml === SCAN.saved.stored) entry = Store.updatePiece(old.id, { xml });
+    else {
+      let title = p.title;
+      for (let k = 2; pieces.some(x => x.title === title); k++) title = `${p.title} ${k}`;
+      entry = Store.addPiece({ title, composer: '', xml: notesToMusicXML({ ...p, title }), source: 'scan' });
+    }
+    SCAN.saved = { id: entry.id, xml, stored: entry.xml };
+  }
+  return entry;
+}
 function scanSave() {
-  const p = scanPiece();
-  const entry = Store.addPiece({ title: p.title, composer: '', xml: notesToMusicXML(p), source: 'scan' });
+  toast(`Saved "${scanStore().title}" in My pieces`);
+}
+/** Saves the scan and opens it for practice on the 3D strings. */
+function scanTo3D() {
+  const entry = scanStore(), idx = TRACK_BY_ID.mine.levels.findIndex(l => l.id === entry.id);
+  if (idx < 0) return;
+  scanStop();
+  if (settings.practiceView === 'score') { settings.practiceView = 'road'; Store.save(); }
+  openLevel('mine', idx);
+  window.scrollTo(0, 0);
   toast(`Saved "${entry.title}" in My pieces`);
 }
 function scanListen(btn) {
@@ -5740,13 +5767,14 @@ async function scanCopyXml() {
 }
 function scanStartOver() {
   scanStop();
-  Object.assign(SCAN, { parts: [], cur: 0, combined: null, photo: null, corners: null, target: null, error: null, stage: 'start', lastThumb: null });
+  Object.assign(SCAN, { parts: [], cur: 0, combined: null, saved: null, photo: null, corners: null, target: null, error: null, stage: 'start', lastThumb: null });
   renderView();
 }
 function scanRemovePart(i) {
   SCAN.parts.splice(i, 1);
   SCAN.cur = Math.min(SCAN.cur, SCAN.parts.length - 1);
   scanCombine();
+  if (!SCAN.parts.length) SCAN.saved = null;
   SCAN.stage = SCAN.parts.length ? 'result' : 'start';
   renderView();
 }
@@ -6032,7 +6060,8 @@ function scanView() {
         ` · ${pretty(keyName(p.fifths))} major · ${p.beats}/${p.beatType}${SCAN.parts.some(q => q.piece.timeFound) ? '' : ' (guessed)'}`),
       warnings.length ? h('ul', { class: 'scan-warn small' }, warnings.map(w => h('li', {}, w))) : null,
       h('div', { class: 'row' },
-        h('button', { class: 'primary', onclick: scanToEditor }, '✎ Open in the Editor'),
+        h('button', { class: 'primary', title: 'Saves it in My pieces and opens it for practice', onclick: scanTo3D }, '🎻 Play in 3D'),
+        h('button', { onclick: scanToEditor }, '✎ Open in the Editor'),
         h('button', { onclick: scanSave }, 'Save to My pieces'),
         listenBtn,
         h('button', { onclick: () => downloadText(notesToMusicXML(scanPiece()), 'scanned_piece.musicxml', 'application/vnd.recordare.musicxml+xml') }, 'Download MusicXML'),
