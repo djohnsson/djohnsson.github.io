@@ -1812,8 +1812,9 @@ function stopRun() {
 
 /** Wait for me: start listening (turns the microphone on if needed). */
 async function beginWait() {
+  const piece = D, turn = piece.startNo;
   if (!(await Mic.start())) return;
-  if (!D || currentView !== 'drill') return;
+  if (D !== piece || piece.startNo !== turn || currentView !== 'drill') return; // another part was chosen meanwhile
   // After a pause it goes on where it was, with the notes and score so far.
   const goOn = D.paused === 'wait';
   stopRun();
@@ -1900,12 +1901,13 @@ function setLive(state) {
 
 /* ---------- In tempo (and Listen, which is the same timeline without grading) ---------- */
 async function startTimeline(demo) {
+  const piece = D, turn = piece.startNo;
   if (!demo && !(await Mic.start())) return;
-  if (!D || currentView !== 'drill') return;
+  if (D !== piece || piece.startNo !== turn || currentView !== 'drill') return; // something else was chosen meanwhile
   stopRun();
-  const piece = D, run = piece.startNo;
+  const run = piece.startNo;
   await Sound.ready();
-  if (D !== piece || piece.startNo !== run || currentView !== 'drill') return; // something else was chosen meanwhile
+  if (D !== piece || piece.startNo !== run || currentView !== 'drill') return;
   resetRun();
   D.finished = demo ? D.finished : null;
   const mpb = 60000 / D.bpm;
@@ -2236,7 +2238,7 @@ function drawStatus(now) {
     html = D.mode === 'tempo' ? `Press <b>Start</b>. You get one bar of count-in at ${D.bpm} bpm.`
       : 'Press <b>Start</b> to turn on the microphone. The music waits for you on every note.';
   }
-  if (D.learn && roadFull && !D.running && !D.finished && navigator.maxTouchPoints > 0) html = `<b>${learnTask().goal}</b> · Tap: ${Mic.on ? 'play' : 'listen'} · Swipe ← →: step`;
+  if (D.learn && roadFull && !D.running && !D.finished && navigator.maxTouchPoints > 0) html = `<b>${learnTask().goal}</b> · Tap: ${Mic.on ? 'play' : 'listen'} · Swipe ← →: part`;
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
@@ -6441,6 +6443,8 @@ function learnTask() {
     how: `Press Start, wait for one bar of clicks, then play along at ${speed} bpm.${next && L.ease === 1 && !L.focus ? ` When ${LEARN_PASS * 100}% goes well, ${next.name} is next.` : ''}` };
   return { ...step, ...text, view: L.rec.view || step.view };
 }
+/** The first step of a part that isn't done yet, or its last. */
+const learnNextStep = part => Math.min(D.learn.rec.done[part] || 0, learnSteps(part).length - 1);
 const learnWhole = () => D.learn.part === D.learn.parts.length;
 /** The whole piece can be followed on the strings or in the notes, at any step and while it plays. */
 function learnShow(view) { D.learn.rec.view = view; Store.save(); D.lastLine = -1; renderView(); }
@@ -6507,14 +6511,16 @@ function learnBack() {
 
 /* ---------- Swiping: left goes on, right goes back ---------- */
 const SWIPE_MIN = 50, LEARN_READY_MS = 3000;
-/** One step on or back, across the parts. From a single bar or a free choice, back means back to the step. */
+/** To the next or previous part, at the step to go on with; the whole piece comes last. From a single bar or a free choice, back means back to the part. */
 function learnTurn(d) {
   const L = D.learn, goOn = Mic.on && D.running !== 'demo', off = L.focus || L.custom;
-  let part = L.part, step = L.step + (off && d < 0 ? 0 : d);
-  if (step < 0) { if (!part) return; part--; step = learnSteps(part).length - 1; }
-  else if (step >= learnSteps(part).length) { if (part === L.parts.length) return; part++; step = 0; }
-  learnGo({ part, step });
-  toast(`${part === L.parts.length ? 'Whole piece' : `Part ${part + 1}`} · ${learnWhole() ? learnTask().goal : learnTask().name}`, 1800);
+  if (off && d < 0) learnGo({ step: L.step });
+  else {
+    const part = L.part + d;
+    if (part < 0 || part > L.parts.length) return;
+    learnGo({ part, step: learnNextStep(part) });
+  }
+  toast(`${learnPartName(L.part)} · ${learnWhole() ? learnTask().goal : learnTask().name}`, 1800);
   if (!goOn) return;
   // Time to get the hand back to the violin. Without the clock the music waits anyway.
   if (D.mode === 'tempo') D.listenTimer = setTimeout(() => { if (D && D.learn && !D.running) practise(); }, LEARN_READY_MS);
@@ -6811,7 +6817,7 @@ function learnSections() {
     h('div', { class: 'row' }, h('b', {}, D.level.name), h('span', { class: 'spacer' }), h('button', { 'aria-label': 'Close', onclick: () => learnPick(false) }, '✕')),
     h('div', { class: 'learn-grid' }, [n, ...L.parts.keys()].map(i => {
       const of = (i === n ? LEARN_WHOLE : LEARN_PART).length, d = Math.min(of, done[i] || 0);
-      return h('button', { class: i === L.part ? 'now' : '', 'aria-current': i === L.part ? 'true' : null, onclick: () => { L.picking = false; learnGo({ part: i, step: Math.min(d, of - 1) }); } },
+      return h('button', { class: i === L.part ? 'now' : '', 'aria-current': i === L.part ? 'true' : null, onclick: () => { L.picking = false; learnGo({ part: i, step: learnNextStep(i) }); } },
         h('b', {}, learnPartName(i)), h('span', { class: 'muted small' }, ` ${i === n ? `${bars.length} bars` : `bars ${L.parts[i].join('–')}`} · ${d === of ? '✓' : `${d}/${of}`}`),
         h('div', { html: learnPeek(D.piece.notes.slice(bars[i === n ? 0 : L.parts[i][0] - 1].start)) }));
     })));
