@@ -87,6 +87,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px; padding-bottom: 40px; }
 .mine-row { display: flex; gap: 6px; align-items: center; }
 .mine-row .lvl { flex: 1; }
 .mine-row > button:not(.lvl) { padding: 6px 8px; }
+.learn .mine-row > button:not(.lvl) { min-width: 44px; min-height: 44px; }
 
 .session li { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .session li:last-child { border-bottom: 0; }
@@ -977,6 +978,9 @@ const Store = {
   deletePiece(id) {
     this.data.pieces = this.data.pieces.filter(p => p.id !== id);
     delete this.data.levels['mine:' + id];
+    if (this.data.learn) delete this.data.learn['mine:' + id];
+    if (LEARN.kept && LEARN.kept.id === id) LEARN.kept = null;
+    Pictures.remove(id).catch(() => {}); // most pieces have none
     this.save();
     refreshMine();
   },
@@ -6487,13 +6491,11 @@ function learnNext() {
 /** Something in the notes is wrong: correct it at the note in hand, then come back to this step. */
 function learnFix() {
   const { track, level, piece } = D, i = D.from === 1 && !D.notes.length ? 0 : barsOf(piece.notes, piece.measureLengths, barBeatsOf(piece))[D.from - 1].start + herePos();
-  const kept = LEARN.kept && LEARN.kept.id === level.id ? LEARN.kept : null;
-  // The pictures still in memory, as long as the notes are the ones they were matched with.
-  const fits = kept && kept.src.length === piece.notes.length;
-  Object.assign(LEARN, { files: kept ? kept.files : [], pages: fits ? kept.pages : [], read: fits ? kept.read : null });
-  learnCheck(fits ? { ...piece, notes: piece.notes.map((n, k) => ({ ...n, src: kept.src[k] })) } : piece, new Set(), level.name, level.mine ? level.id : null);
+  Object.assign(LEARN, { files: [], pages: [], read: null });
+  learnCheck({ ...piece, notes: piece.notes.map(n => ({ ...n })) }, new Set(), level.name, level.mine ? level.id : null);
   Object.assign(LEARN, { back: { trackId: track.id, id: level.id }, sel: i });
   LEARN.line = Math.max(0, learnLines().findIndex(([a, b]) => i >= learnBarStart(a) && i < learnBarStart(b)));
+  if (level.mine) learnShowPictures(level.id);
   go('learn');
 }
 function learnBack() {
@@ -6869,7 +6871,8 @@ function learnPage() {
     return h('div', { class: 'mine-row' },
       h('button', { class: 'lvl', onclick: () => learnOpen(track.id, idx) }, h('span', { class: 't' }, lvl.name),
         h('span', { class: 'muted small' }, !r ? '' : r.done[n] >= LEARN_WHOLE.length ? '✓ Learned' : `${done} of ${n} part${n === 1 ? '' : 's'}`)),
-      lvl.mine ? h('button', { title: 'Check or correct the notes', 'aria-label': `Check the notes of ${lvl.name}`, onclick: () => learnCheckSaved(lvl) }, '✎') : null);
+      lvl.mine ? h('button', { title: 'Check or correct the notes', 'aria-label': `Check the notes of ${lvl.name}`, onclick: () => learnCheckSaved(lvl) }, '✎') : null,
+      lvl.mine ? armedButton('🗑', 'Delete?', () => { Store.deletePiece(lvl.id); toast(`Deleted "${lvl.name}"`); learnRedraw(); }) : null);
   };
   return h('div', { class: 'learn' },
     h('h2', {}, 'What do you want to learn?'),
@@ -6884,25 +6887,86 @@ function learnPage() {
 }
 
 /* ---------- What the reader can learn from: staves with the right answers ---------- */
-/** IndexedDB, as a page of staves is about a megabyte: too much for localStorage. */
+/** IndexedDB, for what is too large for localStorage: a page of staves or a picture is up to a megabyte. */
+function database(store, mode, work) {
+  return new Promise((yes, no) => {
+    const open = indexedDB.open('violin-trainer-samples', 2);
+    open.onupgradeneeded = () => { for (const name of ['pieces', 'pictures']) if (!open.result.objectStoreNames.contains(name)) open.result.createObjectStore(name, { keyPath: 'id' }); };
+    open.onerror = () => no(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction(store, mode), req = work(tx.objectStore(store));
+      db.onversionchange = () => db.close();
+      tx.oncomplete = () => { db.close(); yes(req.result); };
+      tx.onerror = tx.onabort = () => { db.close(); no(tx.error); };
+    };
+  });
+}
 const Samples = {
-  run(mode, work) {
-    return new Promise((yes, no) => {
-      const open = indexedDB.open('violin-trainer-samples', 1);
-      open.onupgradeneeded = () => open.result.createObjectStore('pieces', { keyPath: 'id' });
-      open.onerror = () => no(open.error);
-      open.onsuccess = () => {
-        const db = open.result, tx = db.transaction('pieces', mode), req = work(tx.objectStore('pieces'));
-        tx.oncomplete = () => { db.close(); yes(req.result); };
-        tx.onerror = tx.onabort = () => { db.close(); no(tx.error); };
-      };
-    });
-  },
-  put(item) { return this.run('readwrite', s => s.put(item)); },
-  all() { return this.run('readonly', s => s.getAll()); },
-  count() { return this.run('readonly', s => s.count()); },
-  clear() { return this.run('readwrite', s => s.clear()); },
+  put: item => database('pieces', 'readwrite', s => s.put(item)),
+  all: () => database('pieces', 'readonly', s => s.getAll()),
+  count: () => database('pieces', 'readonly', s => s.count()),
+  clear: () => database('pieces', 'readwrite', s => s.clear()),
 };
+/**
+ * The straightened grey pages of a piece, so its notes can be compared with them later. Drawn anew,
+ * they carry nothing of the photo's own data, such as the place. src and read share their objects,
+ * which the database keeps that way.
+ */
+const Pictures = {
+  async put(kept) {
+    for (const p of kept.pages) {
+      if (p.jpeg) continue; // made once: each new JPEG would lose a little
+      const { w, h: hh, g } = p.img, c = document.createElement('canvas');
+      c.width = w; c.height = hh;
+      const cx = c.getContext('2d'), id = cx.createImageData(w, hh);
+      for (let i = 0, j = 0; i < w * hh; i++, j += 4) { id.data[j] = id.data[j + 1] = id.data[j + 2] = g[i]; id.data[j + 3] = 255; }
+      cx.putImageData(id, 0, 0);
+      const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+      if (!blob) throw new Error('The picture could not be packed.');
+      p.jpeg = await blob.arrayBuffer();
+    }
+    await database('pictures', 'readwrite', s => s.put({ ...kept, files: [], pages: kept.pages.map(({ jpeg, staves, wide }) => ({ jpeg, staves, wide })) }));
+  },
+  async get(id) {
+    const kept = await database('pictures', 'readonly', s => s.get(id));
+    if (!kept) return null;
+    for (const p of kept.pages) {
+      const bmp = await createImageBitmap(new Blob([p.jpeg], { type: 'image/jpeg' })), c = document.createElement('canvas');
+      c.width = bmp.width; c.height = bmp.height;
+      c.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0);
+      p.img = canvasGrey(c);
+    }
+    return kept;
+  },
+  remove: id => database('pictures', 'readwrite', s => s.delete(id)),
+};
+const noteSign = n => `${n.isRest ? 'r' : n.midi}:${n.vexDuration}${n.dotted ? '.' : ''}`;
+/** Gives the notes their places in the kept pictures. After edits elsewhere, those before and after the change. */
+function learnPlace(notes, kept) {
+  const was = kept.signs, n = notes.length, m = kept.src.length, place = (i, k) => { if (kept.src[k]) notes[i].src = kept.src[k]; };
+  if (n === m) { notes.forEach((_, i) => place(i, i)); return true; }
+  let a = 0, b = 0;
+  while (a < Math.min(n, m) && noteSign(notes[a]) === was[a]) { place(a, a); a++; }
+  while (b < Math.min(n, m) - a && noteSign(notes[n - 1 - b]) === was[m - 1 - b]) { b++; place(n - b, m - b); }
+  return false;
+}
+/** Shows the pictures a saved piece was read from beside its notes, when there are any. */
+async function learnShowPictures(id) {
+  const open = LEARN.open, notes = LEARN.piece.notes.slice();
+  const show = kept => {
+    const same = learnPlace(notes, kept);
+    // With notes added or removed elsewhere, what was read no longer tells what was corrected.
+    Object.assign(LEARN, { files: kept.files, pages: kept.pages, read: same ? kept.read : null });
+  };
+  if (LEARN.kept && LEARN.kept.id === id) return show(LEARN.kept);
+  try {
+    const kept = await Pictures.get(id);
+    if (!kept || LEARN.open !== open || LEARN.stage !== 'check') return; // something else was opened meanwhile
+    LEARN.kept = kept;
+    show(kept);
+    if (currentView === 'learn') learnRedraw();
+  } catch (e) { console.error(e); } // the notes can be corrected without
+}
 async function learnCountSamples() {
   try { LEARN.samples = await Samples.count(); } catch (e) { return; } // private browsing
   if (currentView === 'learn' && LEARN.stage === 'pick') learnRedraw();
@@ -7065,14 +7129,17 @@ function learnVote(reads, first, known) {
 /* ---------- Checking the notes, one line at a time ---------- */
 function learnCheck(piece, unsure, title, entryId = null) {
   const bars = barsOf(piece.notes, piece.measureLengths, barBeatsOf(piece));
-  Object.assign(LEARN, { stage: 'check', line: 0, sel: -1, undo: [], unsure, title, entryId, error: null, back: null,
+  Object.assign(LEARN, { stage: 'check', open: {}, line: 0, sel: -1, undo: [], unsure, title, entryId, error: null, back: null,
     piece: { ...piece, notes: piece.notes.map(n => n), slurs: (piece.slurs || []).map(s => ({ ...s })), measureLengths: bars.map(b => b.notes.length), lineStarts: (piece.lineStarts || []).slice() } });
   if (currentView === 'learn') { renderView(); window.scrollTo(0, 0); }
 }
 function learnCheckSaved(level) {
-  const kept = LEARN.kept && LEARN.kept.id === level.id ? LEARN.kept : null;
-  Object.assign(LEARN, { files: kept ? kept.files : [], pages: [] });
-  try { learnCheck(levelScore(level), new Set(), level.name, level.id); } catch (e) { toast(`Couldn't open "${level.name}": ${e.message}`, 5000); }
+  Object.assign(LEARN, { files: [], pages: [], read: null });
+  let piece;
+  try { piece = levelScore(level); } catch (e) { return toast(`Couldn't open "${level.name}": ${e.message}`, 5000); }
+  learnCheck({ ...piece, notes: piece.notes.map(n => ({ ...n })) }, new Set(), level.name, level.id);
+  learnShowPictures(level.id);
+  renderView();
 }
 /** The lines to check as bar ranges [from, to): the picture's own lines, or four bars at a time. */
 function learnLines() {
@@ -7322,7 +7389,8 @@ function learnSave() {
   // A built-in piece can't be changed: the copy takes over what was learned.
   const from = L.back && all[`${L.back.trackId}:${L.back.id}`];
   if (from && !L.entryId) { all[`mine:${entry.id}`] = JSON.parse(JSON.stringify(from)); toast(`Your corrected copy "${entry.title}" is in My pieces.`, 4000); }
-  const kept = L.pages.length ? { id: entry.id, files: L.files, pages: L.pages, src: L.piece.notes.map(n => n.src), read: L.read } : L.kept;
+  const kept = L.pages.length ? { id: entry.id, files: L.files, pages: L.pages, src: L.piece.notes.map(n => n.src), signs: L.piece.notes.map(noteSign), read: L.read } : L.kept;
+  if (L.pages.length) Pictures.put(kept).catch(e => { console.error(e); toast('The notes are saved, but there was no room for the picture.', 5000); });
   if (L.pages.length && L.read && settings.learnSamples !== false) learnCollect(entry.id, { piece: L.piece, pages: L.pages, read: L.read, unsure: new Set(L.unsure) });
   Object.assign(L, { stage: 'pick', files: [], pages: [], piece: null, unsure: null, undo: [], entryId: null, back: null, kept });
   Store.save();
@@ -7346,7 +7414,7 @@ function learnSaveView() {
       h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: learnSave }, 'Save and start →'), h('span', { class: 'spacer' }),
         L.files.length ? h('button', { onclick: learnDownloadPictures }, `⬇ Original picture${L.files.length > 1 ? 's' : ''}`) : null,
         h('button', { onclick: () => { const p = learnPiece(); downloadText(notesToMusicXML(p), safeFileName(p.title) + '.musicxml', 'application/vnd.recordare.musicxml+xml'); } }, '⬇ Notes (MusicXML)')),
-      L.files.length ? h('p', { class: 'muted small' }, 'The picture itself is not kept in the browser. Download it here if you need it later.') : null,
+      L.files.length ? h('p', { class: 'muted small' }, 'A black and white copy is kept with the piece, so you can compare it when you correct notes later. Download the original here if you need it.') : null,
       L.pages.length ? h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: settings.learnSamples !== false, onchange: e => { settings.learnSamples = e.target.checked; Store.save(); } }), 'Keep the staves and my corrections, to improve the reading') : null,
       L.pages.length ? h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'They stay in this browser until you download them from the Learn page.') : null));
 }
