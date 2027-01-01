@@ -3,6 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Opened from the Home Screen there is no address bar: the only way to get the whole screen on an iPhone. -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Violin">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>Daniel's violin trainer</title>
 <style>
 :root {
@@ -203,6 +208,8 @@ details.debug canvas { width: 100%; height: 60px; display: block; border-radius:
 
 /* Learn */
 .learn { max-width: 1000px; margin: 0 auto; }
+/* Sideways is for swiping between steps; the browser keeps scrolling and zooming. */
+body.learning, body.learning .score-wrap, body.learn-page, body.learn-page .score-wrap { touch-action: pan-y pinch-zoom; overscroll-behavior-x: none; }
 .learn-goal { margin: 10px 0 12px; }
 .learn-goal h2 { font-size: 26px; margin: 2px 0 4px; }
 .learn-progress { margin: 8px 0; }
@@ -299,6 +306,30 @@ table.set td:first-child { width: 40%; }
   header.top nav button { padding: 4px 8px; }
   main { padding: 10px; }
   .pnote { font-size: 34px; }
+}
+/* A phone on its side: one row of buttons, and the strings beside the notes instead of above them. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .road-full { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-template-rows: auto auto minmax(0, 1fr); column-gap: 8px; row-gap: 2px; overscroll-behavior: none;
+    padding-top: calc(4px + env(safe-area-inset-top, 0px)); }
+  .road-full > .row { grid-area: 1 / 1 / 2 / 6; flex-wrap: nowrap; gap: 6px; }
+  .road-full > .learn-progress { grid-area: 1 / 3 / 2 / 6; align-self: center; margin: 0; }
+  .road-full:has(> .learn-progress) > .row { grid-column: 1 / 3; }
+  .road-full > .road-play { grid-area: 1 / 6 / 2 / 13; flex-wrap: nowrap; gap: 6px; }
+  .road-full > .status { grid-area: 2 / 1 / 3 / 13; margin: 0; min-height: 20px; font-size: 14px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .road-full > .road { grid-area: 3 / 1 / 4 / 7; width: 100%; height: 100%; }
+  .road-full > .score-wrap { grid-area: 3 / 7 / 4 / 13; min-height: 0; max-height: none !important; margin: 0; }
+  .road-full.full-road > .road, .road-full.full-score > .score-wrap { grid-column: 1 / 13; }
+  .road-full > .results { grid-area: 3 / 2 / 4 / 12; z-index: 2; align-self: center; max-height: 100%; margin: 0; padding: 8px 14px; }
+  .road-full .results .big { font-size: 20px; }
+  .road-full .results p { margin: 2px 0 6px; }
+  .road-full button { min-height: 40px; min-width: 40px; padding: 4px 8px; font-size: 14px; white-space: nowrap; }
+  .road-full .learn-parts { gap: 2px; }
+  .road-full .learn-parts button { min-width: 0; padding: 2px 0; font-size: 11px; overflow: hidden; }
+  .road-full .seg button { padding: 4px 6px; font-size: 13px; }
+  .road-full .hud, .road-full .word, .road-full .where, .road-full .spacer, .road-full .scrub span, .road-full .scrub button:first-child { display: none; }
+  .road-full .road-play .scrub { flex: 1 1 0; order: 0; gap: 2px; }
+  .road-full .road-play > button { flex: none; }
+  .road-full .scrub input { min-width: 0; }
 }
 </style>
 </head>
@@ -2134,16 +2165,23 @@ const fullElement = () => document.fullscreenElement || document.webkitFullscree
 /**
  * The page itself goes fullscreen, not the canvas: the canvas is rebuilt on every render, and the
  * browser leaves fullscreen when its element goes away. iPhones have no fullscreen for pages, so
- * there (or when it's refused) the view just fills the window.
+ * there (or when it's refused) the view just fills the window, and a hint tells how to get rid of
+ * the address bar.
  */
+let fullHinted = false;
+function fullHint() {
+  if (fullHinted || navigator.standalone !== false) return; // only iPhones and iPads have this property
+  fullHinted = true;
+  toast('To hide the address bar: Share → Add to Home Screen, then open Violin from there.', 7000);
+}
 function setRoadFull(on) {
   if (on === roadFull) return;
   roadFull = on;
   const root = document.documentElement;
   try {
-    const p = on ? (root.requestFullscreen || root.webkitRequestFullscreen || (() => {})).call(root)
+    const p = on ? (root.requestFullscreen || root.webkitRequestFullscreen || fullHint).call(root, { navigationUI: 'hide' })
       : fullElement() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : null;
-    if (p && p.catch) p.catch(() => {});
+    if (p && p.catch) p.catch(() => { if (on) fullHint(); });
   } catch (e) { /* fills the window instead */ }
   if (currentView === 'drill' && D) { D.lastLine = -1; renderView(); }
 }
@@ -2158,11 +2196,11 @@ const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', 'data-h
 
 function roadFullView() {
   const notes = settings.practiceView === 'both';
-  return h('div', { class: 'road-full' },
+  return h('div', { class: `road-full ${notes ? 'full-both' : 'full-road'}` },
     h('div', { class: 'row' },
       h('button', { onclick: () => setRoadFull(false), title: 'Leave fullscreen (keyboard: F or Esc)', 'aria-label': 'Leave fullscreen' }, '✕'),
       h('b', { class: 'road-title' }, D.level.name), h('span', { class: 'spacer' }), hud(), modeSwitch(),
-      h('button', { class: notes ? 'on' : '', 'aria-pressed': String(notes), title: 'Show the music under the strings (keyboard: N)', onclick: toggleFullNotes }, '♫ Notes')),
+      h('button', { class: notes ? 'on' : '', 'aria-pressed': String(notes), title: 'Show the music under the strings (keyboard: N)', onclick: toggleFullNotes }, '♫', h('span', { class: 'word' }, ' Notes'))),
     D.finished ? resultsCard(D.finished) : null,
     h('div', { class: 'status', id: 'status' }),
     roadCanvas(),
@@ -6293,6 +6331,61 @@ function learnBack() {
   learnOpen(b.trackId, idx);
 }
 
+/* ---------- Swiping: left goes on, right goes back ---------- */
+const SWIPE_MIN = 50, LEARN_READY_MS = 3000;
+/** One step on or back, across the parts. From a single bar or a free choice, back means back to the step. */
+function learnTurn(d) {
+  const L = D.learn, goOn = Mic.on && D.running !== 'demo', off = L.focus || L.custom;
+  let part = L.part, step = L.step + (off && d < 0 ? 0 : d);
+  if (step < 0) { if (!part) return; part--; step = learnSteps(part).length - 1; }
+  else if (step >= learnSteps(part).length) { if (part === L.parts.length) return; part++; step = 0; }
+  learnGo({ part, step });
+  toast(`${part === L.parts.length ? 'Whole piece' : `Part ${part + 1}`} · ${learnTask().name}`, 1800);
+  if (!goOn) return;
+  // Time to get the hand back to the violin. Without the clock the music waits anyway.
+  if (D.mode === 'tempo') D.listenTimer = setTimeout(() => { if (D && D.learn && !D.running) practise(); }, LEARN_READY_MS);
+  else practise();
+}
+/** While checking: the next or previous line, and on to saving. Swiping never saves. */
+function learnTurnLine(d) {
+  const L = LEARN, last = L.line === learnLines().length - 1;
+  if (L.stage === 'save') { if (d < 0) learnUnsave(); return; }
+  if (d < 0 ? !L.line : last && L.back) return;
+  learnSilence();
+  L.sel = -1;
+  if (d > 0 && last) L.stage = 'save'; else L.line += d;
+  renderView();
+  window.scrollTo(0, 0);
+}
+function learnUnsave() { LEARN.title = document.getElementById('learn-title').value; LEARN.stage = 'check'; renderView(); }
+/**
+ * Listens on the whole page, so a swipe works wherever the hand lands. Slow and slanted swipes
+ * count: the other hand holds a violin. A drag that starts sideways never moves the 3D strings.
+ */
+function learnSwipes() {
+  let at = null;
+  const on = () => (currentView === 'drill' && D && D.learn) || (currentView === 'learn' && (LEARN.stage === 'check' || LEARN.stage === 'save'));
+  document.addEventListener('pointerdown', e => {
+    if (!e.isPrimary) { at = null; return; } // two fingers: zooming
+    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo') ? { x: e.clientX, y: e.clientY, side: null } : null;
+  }, true);
+  document.addEventListener('pointermove', e => {
+    if (!at || !e.isPrimary) return;
+    const dx = Math.abs(e.clientX - at.x), dy = Math.abs(e.clientY - at.y);
+    if (at.side == null && Math.max(dx, dy) > 10) at.side = dx > dy;
+    if (at.side !== false) e.stopPropagation();
+  }, true);
+  document.addEventListener('pointerup', e => {
+    const a = at;
+    if (!e.isPrimary) return;
+    at = null;
+    const dx = a ? e.clientX - a.x : 0;
+    if (!a || !a.side || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(e.clientY - a.y) || !on()) return;
+    if (currentView === 'drill') learnTurn(dx < 0 ? 1 : -1); else learnTurnLine(dx < 0 ? 1 : -1);
+  }, true);
+  document.addEventListener('pointercancel', () => { at = null; }, true);
+}
+
 /** What comes after a run. One bar needs two good runs, then it's back to the part. */
 function learnPlan(pass, hard) {
   const L = D.learn, t = learnTask(), slower = { ease: Math.max(0.4, L.ease * 0.85) };
@@ -6479,12 +6572,12 @@ function learnView() {
   const L = D.learn, t = learnTask(), whole = L.part === L.parts.length;
   const where = [whole ? 'Whole piece' : `Part ${L.part + 1} of ${L.parts.length}`, L.focus ? `bar ${L.focus}` : D.from === D.to ? `bar ${D.from}` : `bars ${D.from}–${D.to}`].join(' · ');
   const full = roadFull;
-  return h('div', { class: full ? `road-full learn-${t.view}` : `learn${D.running && D.running !== 'demo' ? ' playing' : ''}` },
+  return h('div', { class: full ? `road-full learn-${t.view} full-${t.view}` : `learn${D.running && D.running !== 'demo' ? ' playing' : ''}` },
     h('div', { class: 'row' },
       full ? h('button', { onclick: () => setRoadFull(false), 'aria-label': 'Leave fullscreen' }, '✕') : h('button', { class: 'ghost', onclick: () => go('learn') }, '← Pieces'),
-      h('span', { class: 'muted small' }, full ? where : D.level.name), h('span', { class: 'spacer' }),
+      h('span', { class: 'muted small where' }, full ? where : D.level.name), h('span', { class: 'spacer' }),
       full ? null : h('button', { class: L.choosing ? 'on' : 'ghost', 'aria-expanded': String(L.choosing), onclick: () => { L.choosing = !L.choosing; renderView(); } }, 'Choose'),
-      h('button', { class: 'ghost', title: 'Correct a wrong note, starting at the one you are on', onclick: learnFix }, '✎ Fix notes'),
+      h('button', { class: 'ghost', title: 'Correct a wrong note, starting at the one you are on', 'aria-label': 'Fix notes', onclick: learnFix }, '✎', h('span', { class: 'word' }, ' Fix notes')),
       full ? null : h('button', { class: 'ghost', title: 'Fullscreen (keyboard: F)', 'aria-label': 'Fullscreen', onclick: () => setRoadFull(true) }, '⛶')),
     learnProgress(),
     full || D.running && D.running !== 'demo' ? null : h('div', { class: 'learn-goal' }, h('div', { class: 'muted small' }, where), h('h2', {}, L.focus ? `Only bar ${L.focus}: ${t.goal.toLowerCase()}` : t.goal), h('div', {}, t.how)),
@@ -6856,7 +6949,7 @@ function learnDownloadPictures() {
 function learnSaveView() {
   const L = LEARN, left = L.unsure.size;
   return h('div', { class: 'learn' },
-    h('button', { class: 'ghost', onclick: () => { L.title = document.getElementById('learn-title').value; L.stage = 'check'; renderView(); } }, '← Check again'),
+    h('button', { class: 'ghost', onclick: learnUnsave }, '← Check again'),
     learnNewTrail(1),
     h('div', { class: 'learn-goal' }, h('h2', {}, 'Save the piece'), h('div', {}, 'It is kept in this browser, in My pieces.'), left ? h('div', { class: 'learn-bad' }, `${left} note${left === 1 ? ' is' : 's are'} still marked as hard to read.`) : null),
     h('div', { class: 'card' },
@@ -7000,6 +7093,7 @@ function boot() {
     if (await Mic.start()) renderView();
   });
   window.addEventListener('keydown', onKeyDown);
+  learnSwipes();
   document.addEventListener('fullscreenchange', fullscreenChanged);
   document.addEventListener('webkitfullscreenchange', fullscreenChanged);
   let resizeT = null;
