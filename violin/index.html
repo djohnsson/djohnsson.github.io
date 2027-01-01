@@ -209,6 +209,7 @@ details.debug canvas { width: 100%; height: 60px; display: block; border-radius:
 /* Learn */
 .learn { max-width: 1000px; margin: 0 auto; }
 /* Sideways is for swiping between steps; the browser keeps scrolling and zooming. */
+.road-full { touch-action: none; }
 body.learning, body.learning .score-wrap, body.learn-page, body.learn-page .score-wrap { touch-action: pan-y pinch-zoom; overscroll-behavior-x: none; }
 .learn-goal { margin: 10px 0 12px; }
 .learn-goal h2 { font-size: 26px; margin: 2px 0 4px; }
@@ -216,6 +217,7 @@ body.learning, body.learning .score-wrap, body.learn-page, body.learn-page .scor
 .learn-parts { display: flex; gap: 4px; }
 .learn-parts button { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--muted); font-size: 12px; }
 .learn-parts button.whole { flex: 1.6; }
+.learn-parts .more { align-self: center; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .learn-parts button.now { color: var(--ink); font-weight: 700; }
 .learn-parts i { display: block; height: 6px; margin-top: 3px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .learn-parts .now i { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -969,14 +971,21 @@ const Sound = {
   ctx() {
     if (!this._ctx) {
       // iPhones treat web audio as background sound that the ring/silent switch mutes. Asking for
-      // "playback" makes it play like a music app (Safari 17+). Starting with "play-and-record"
-      // would also work but sends the sound to the earpiece, so the microphone code doesn't set it.
-      try { if (navigator.audioSession && navigator.audioSession.type === 'auto') navigator.audioSession.type = 'playback'; } catch (e) { /* not supported */ }
+      // "playback" makes it play like a music app (Safari 17+).
+      if (!Mic.on && !Mic.starting) this.session('playback');
       this._ctx = new (window.AudioContext || window.webkitAudioContext)();
     }
     // iOS also leaves a context "interrupted" (after a call, the camera, or switching apps).
     if (this._ctx.state !== 'running') this._ctx.resume().catch(() => {});
     return this._ctx;
+  },
+  /** "playback" has no room for the microphone, so Mic asks for "auto" while it listens. Not
+   *  "play-and-record": that sends the sound to the earpiece. */
+  session(type) { try { if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch (e) { /* not supported */ } },
+  /** Waits for the clock to run: opening the microphone can pause it, and clicks set on a stopped clock come late or never. */
+  async ready() {
+    const c = this.ctx();
+    if (c.state === 'suspended' || c.state === 'interrupted') await Promise.race([c.resume().catch(() => {}), new Promise(r => setTimeout(r, 800))]);
   },
   /** Older iPhones: playing a silent media element during a tap moves the page into the music
    *  category, so the silent switch no longer mutes the web audio that follows. */
@@ -992,15 +1001,27 @@ const Sound = {
   },
   /** AudioContext time for a performance.now() time. */
   at(tPerf) { const c = this.ctx(); return Math.max(c.currentTime, c.currentTime + (tPerf - performance.now()) / 1000); },
+  /** Sets a volume (metroVol or synthVol), with a sample of it unless something is playing. */
+  volume(key, v, sample) {
+    settings[key] = v;
+    if (key === 'metroVol' && this.clicks) this.clicks.gain.value = v;
+    if (!sample) return;
+    Store.save();
+    const t = performance.now() + 60;
+    if (D && D.running) return;
+    if (key === 'metroVol') [0, 1, 2].forEach(k => this.click(t + k * 350, !k)); else this.phrase([{ freq: settings.a4, durSec: 0.7 }], t);
+  },
   click(tPerf, accent) {
     const c = this.ctx(), t = this.at(tPerf);
     const o = c.createOscillator(), g = c.createGain();
-    // Low and short, so the pitch detector doesn't mistake it for a note.
-    o.frequency.value = accent ? 220 : 165;
-    o.type = 'square';
-    g.gain.setValueAtTime(settings.metroVol * (accent ? 0.5 : 0.3), t);
+    // High, as phone speakers hardly play low tones; Mic.soften keeps it out of the pitch detector.
+    o.frequency.value = accent ? 4200 : 3200;
+    g.gain.setValueAtTime(accent ? 1 : 0.65, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.035);
-    o.connect(g).connect(c.destination);
+    // One shared volume: all clicks of a run are set at its start, and this still changes them.
+    if (!this.clicks) { this.clicks = c.createGain(); this.clicks.connect(c.destination); }
+    this.clicks.gain.value = settings.metroVol;
+    o.connect(g).connect(this.clicks);
     o.start(t); o.stop(t + 0.04);
     this.nodes.push(o);
   },
@@ -1231,15 +1252,18 @@ const Mic = {
   async start() {
     if (this.on || this.starting) return this.on;
     this.starting = true;
+    Sound.session('auto');
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
     } catch (err) {
       this.starting = false;
-      let msg = 'Could not use the microphone.';
-      if (err && err.name === 'NotAllowedError') msg = 'Microphone access was denied. Allow it in the browser (the icon in the address bar) and try again.';
+      Sound.session('playback');
+      let msg = `Could not use the microphone (${(err && err.name) || 'not available'}).`;
+      if (err && err.name === 'NotAllowedError' && navigator.standalone) msg = 'The iPhone refused the microphone. Close the app completely and open it again. If that does not help, allow it in Settings → Apps → Safari → Microphone.';
+      else if (err && err.name === 'NotAllowedError') msg = 'Microphone access was denied. Allow it in the browser (the icon in the address bar) and try again.';
       else if (err && err.name === 'NotFoundError') msg = 'No microphone was found.';
       else if (!window.isSecureContext) msg = 'The microphone needs HTTPS (or localhost).';
-      toast(msg, 6000);
+      toast(msg, 8000);
       return false;
     }
     const c = Sound.ctx();
@@ -1248,7 +1272,8 @@ const Mic = {
     this.analyser.fftSize = 2048;
     this.buf = new Float32Array(this.analyser.fftSize);
     this.fbuf = new Uint8Array(this.analyser.frequencyBinCount);
-    this.source.connect(this.analyser); // never to the speakers: that would howl
+    this.low = [0, 1].map(() => { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 20000; return f; });
+    this.source.connect(this.low[0]).connect(this.low[1]).connect(this.analyser); // never to the speakers: that would howl
     this.on = true; this.starting = false; this.lastT = null;
     Live.resetSmoothing();
     Halo.init();
@@ -1257,13 +1282,16 @@ const Mic = {
     Wake.update();
     return true;
   },
+  /** Leaves out what lies above the violin's notes, so the metronome in the room isn't heard as a pitch. */
+  soften(on) { for (const f of this.low || []) f.frequency.value = on ? 2200 : 20000; },
   stop() {
     if (!this.on) return;
     cancelAnimationFrame(this.raf);
     if (this.source) this.source.disconnect();
     if (this.stream) this.stream.getTracks().forEach(t => t.stop());
-    this.stream = this.source = this.analyser = null;
+    this.stream = this.source = this.analyser = this.low = null;
     this.on = false;
+    Sound.session('playback');
     Store.save();
     Halo.clear();
     paintMeters({ state: 'silence' });
@@ -1700,6 +1728,8 @@ function stopRun() {
   cancelAnimationFrame(D.raf);
   clearTimeout(D.listenTimer);
   Sound.stopAll();
+  Mic.soften(false);
+  D.startNo = (D.startNo || 0) + 1; // a start that still waits for the sound is called off
   D.running = null;
   Scoring.active = false;
   hideLine();
@@ -1798,9 +1828,11 @@ async function startTimeline(demo) {
   if (!demo && !(await Mic.start())) return;
   if (!D || currentView !== 'drill') return;
   stopRun();
+  const piece = D, run = piece.startNo;
+  await Sound.ready();
+  if (D !== piece || piece.startNo !== run || currentView !== 'drill') return; // something else was chosen meanwhile
   resetRun();
   D.finished = demo ? D.finished : null;
-  Sound.ctx();
   const mpb = 60000 / D.bpm;
   const barBeats = barBeatsOf(D.piece);
   D.starts = [];
@@ -1818,6 +1850,7 @@ async function startTimeline(demo) {
   D.acc = D.notes.map(() => ({ green: 0, close: 0 }));
   D.done = D.notes.map((n, i) => n.isRest || i < at);
   D.running = D.last = demo ? 'demo' : 'tempo';
+  Mic.soften(!demo);
   Scoring.active = !demo;
   D.cursor = -1;
   D.states[D.i] = 'upcoming';
@@ -6361,26 +6394,27 @@ function learnUnsave() { LEARN.title = document.getElementById('learn-title').va
 /**
  * Listens on the whole page, so a swipe works wherever the hand lands. Slow and slanted swipes
  * count: the other hand holds a violin. A drag that starts sideways never moves the 3D strings.
+ * The top half of the screen is for steps alone: there no drag moves the strings.
  */
 function learnSwipes() {
   let at = null;
   const on = () => (currentView === 'drill' && D && D.learn) || (currentView === 'learn' && (LEARN.stage === 'check' || LEARN.stage === 'save'));
   document.addEventListener('pointerdown', e => {
     if (!e.isPrimary) { at = null; return; } // two fingers: zooming
-    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo') ? { x: e.clientX, y: e.clientY, side: null } : null;
+    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo') ? { x: e.clientX, y: e.clientY, side: null, top: currentView === 'drill' && e.clientY < window.innerHeight / 2 } : null;
   }, true);
   document.addEventListener('pointermove', e => {
     if (!at || !e.isPrimary) return;
     const dx = Math.abs(e.clientX - at.x), dy = Math.abs(e.clientY - at.y);
     if (at.side == null && Math.max(dx, dy) > 10) at.side = dx > dy;
-    if (at.side !== false) e.stopPropagation();
+    if (at.top || at.side !== false) e.stopPropagation();
   }, true);
   document.addEventListener('pointerup', e => {
     const a = at;
     if (!e.isPrimary) return;
     at = null;
     const dx = a ? e.clientX - a.x : 0;
-    if (!a || !a.side || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(e.clientY - a.y) || !on()) return;
+    if (!a || !(a.side || a.top) || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(e.clientY - a.y) * (a.top ? 0.5 : 1) || !on()) return;
     if (currentView === 'drill') learnTurn(dx < 0 ? 1 : -1); else learnTurnLine(dx < 0 ? 1 : -1);
   }, true);
   document.addEventListener('pointercancel', () => { at = null; }, true);
@@ -6529,7 +6563,9 @@ function learnChooser() {
         h('option', { value: '' }, '–'), learnBars().map(b => h('option', { value: b, selected: b === L.focus }, b)))) : null),
     h('div', { class: 'row' },
       h('label', { class: 'row' }, 'Tempo', h('input', { type: 'range', min: 30, max: 160, step: 1, value: D.bpm, oninput: e => { stopRun(); D.bpm = +e.target.value; L.ease = D.bpm / (L.base * t.k); out.textContent = `${D.bpm} bpm`; }, onchange: () => { resetRun(); renderView(); } }), out),
-      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: L.repeat, onchange: e => { L.repeat = e.target.checked; } }), 'Keep repeating this')));
+      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: L.repeat, onchange: e => { L.repeat = e.target.checked; } }), 'Keep repeating this')),
+    h('div', { class: 'row' }, [['metroVol', 'Click volume'], ['synthVol', 'Note volume']].map(([key, label]) => h('label', { class: 'row' }, label,
+      h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: settings[key], oninput: e => Sound.volume(key, +e.target.value), onchange: e => Sound.volume(key, +e.target.value, true) })))));
 }
 /** The bars of the part in hand, by number. */
 function learnBars() {
@@ -6544,14 +6580,17 @@ function learnTrail(names, now, done, go) {
     return h('li', { class: cls, 'aria-current': i === now ? 'step' : null }, go ? h('button', { title: name, 'aria-label': `Step ${i + 1}: ${name}${ticked ? ', done' : ''}`, onclick: () => go(i) }, kids) : h('div', {}, kids));
   }));
 }
+const LEARN_SHOWN = 4;
 /** Where you are: a bar with one piece per part (filled as its steps are done), and the steps of this part. */
 function learnProgress() {
   const L = D.learn, n = L.parts.length, done = L.rec.done;
   const label = i => (i === n ? 'Whole piece' : `Part ${i + 1}: bars ${L.parts[i].join('–')}`), of = i => (i === n ? LEARN_WHOLE : LEARN_PART).length;
+  // A long piece shows only the parts around this one.
+  const all = [...L.parts.keys(), n], from = n < LEARN_SHOWN + 1 ? 0 : clamp(L.part - 1, 0, n + 1 - LEARN_SHOWN), to = n < LEARN_SHOWN + 1 ? n + 1 : from + LEARN_SHOWN;
   return h('div', { class: 'learn-progress' },
-    h('div', { class: 'learn-parts' }, [...L.parts, null].map((_, i) => h('button', { class: `${i === L.part ? 'now' : ''}${i === n ? ' whole' : ''}`, title: label(i), 'aria-label': `${label(i)}, ${done[i] || 0} of ${of(i)} steps done`, 'aria-current': i === L.part ? 'true' : null,
+    h('div', { class: 'learn-parts' }, from > 0 ? h('span', { class: 'more' }, '…') : null, all.slice(from, to).map(i => h('button', { class: `${i === L.part ? 'now' : ''}${i === n ? ' whole' : ''}`, title: label(i), 'aria-label': `${label(i)}, ${done[i] || 0} of ${of(i)} steps done`, 'aria-current': i === L.part ? 'true' : null,
       onclick: () => learnGo({ part: i, step: Math.min(done[i] || 0, of(i) - 1) }) },
-    h('span', {}, i === n ? 'Whole' : String(i + 1)), h('i', {}, h('b', { style: `width:${Math.min(1, (done[i] || 0) / of(i)) * 100}%` }))))),
+    h('span', {}, i === n ? 'Whole' : String(i + 1)), h('i', {}, h('b', { style: `width:${Math.min(1, (done[i] || 0) / of(i)) * 100}%` })))), to <= n ? h('span', { class: 'more' }, `… of ${n}`) : null),
     learnTrail(learnSteps(L.part).map(s => s.name), L.custom ? -1 : L.step, i => i < (done[L.part] || 0), i => learnGo({ step: i })));
 }
 
