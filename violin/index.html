@@ -350,6 +350,17 @@ table.set td:first-child { width: 40%; }
   .road-full:has(> .learn-progress) .scrub > :not(button:nth-child(2)) { display: none; }
   .road-full:has(> .learn-progress) .road-play button { padding: 4px 6px; font-size: 13px; min-width: 34px; }
 }
+/* The whole piece: four speeds, readable without a tap, so words in place of numbered circles. */
+.learn-progress.speeds .learn-trail { gap: 4px; }
+.learn-progress.speeds .learn-trail li, .learn-progress.speeds .learn-trail li.now { flex: 1 1 0; }
+.learn-progress.speeds .learn-trail li > * { justify-content: center; gap: 4px; padding: 6px 2px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; }
+.learn-progress.speeds .learn-trail li.now > * { border-color: var(--accent); background: var(--accent); color: #fff; }
+.learn-progress.speeds .learn-trail li.done:not(.now) > * { color: var(--ok); }
+.learn-progress.speeds .learn-trail i { display: none; }
+.learn-progress.speeds .learn-trail li span, .learn-progress.speeds .learn-trail li:not(.now) span { display: block; }
+.learn-progress.speeds .learn-trail .done span::before { content: '✓ '; }
+.road-full .learn-progress.speeds .learn-trail { flex: 1; }
+@media (max-height: 500px) { .road-full .learn-progress.speeds .learn-trail li > * { font-size: 12px; padding: 6px 0; } .road-full .learn-progress.speeds .learn-trail .done span::before { content: none; } }
 </style>
 </head>
 <body>
@@ -998,7 +1009,7 @@ async function importFiles(files) {
    Sound out: a small bowed-string synth for Listen, and metronome clicks
    ========================================================================= */
 const Sound = {
-  _ctx: null, nodes: [],
+  _ctx: null, nodes: [], away: false,
   ctx() {
     if (!this._ctx) {
       // iPhones treat web audio as background sound that the ring/silent switch mutes. Asking for
@@ -1016,7 +1027,20 @@ const Sound = {
   /** Waits for the clock to run: opening the microphone can pause it, and clicks set on a stopped clock come late or never. */
   async ready() {
     const c = this.ctx();
-    if (c.state === 'suspended' || c.state === 'interrupted') await Promise.race([c.resume().catch(() => {}), new Promise(r => setTimeout(r, 800))]);
+    if (c.state !== 'suspended' && c.state !== 'interrupted') return;
+    await Promise.race([c.resume().catch(() => {}), new Promise(r => setTimeout(r, 800))]);
+    // iOS sometimes never wakes an interrupted context; a new one does play. The microphone hangs on the old one.
+    if (c.state !== 'running' && !Mic.on && !this.away) { this.release(); this.ctx(); }
+  },
+  /** Gives the speaker back to the phone. The next sound makes a new context, which needs a tap on iOS. */
+  release() {
+    this.stopAll();
+    const c = this._ctx, a = this.silent;
+    this._ctx = this.clicks = this.countIn = this.silent = null;
+    this._unlocked = false;
+    if (a) { a.pause(); a.removeAttribute('src'); a.load(); }
+    if (c) c.close().catch(() => {});
+    this.session('auto');
   },
   /** Older iPhones: playing a silent media element during a tap moves the page into the music
    *  category, so the silent switch no longer mutes the web audio that follows. */
@@ -1025,7 +1049,7 @@ const Sound = {
     if (this._unlocked) return;
     this._unlocked = true;
     try {
-      const a = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
+      const a = this.silent = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
       a.setAttribute('playsinline', ''); a.volume = 0;
       a.play().catch(() => {});
     } catch (e) { /* not needed where it fails */ }
@@ -1300,6 +1324,11 @@ const Mic = {
       toast(msg, 8000);
       return false;
     }
+    if (Sound.away) { // the app was left while the phone asked for permission
+      this.stream.getTracks().forEach(t => t.stop());
+      this.stream = null; this.starting = false;
+      return false;
+    }
     const c = Sound.ctx();
     this.source = c.createMediaStreamSource(this.stream);
     this.analyser = c.createAnalyser();
@@ -1358,7 +1387,7 @@ const Mic = {
     const r = (Live.handler || tunerGrade)(dt, now) || { state: Live.silent ? 'silence' : 'nopitch' };
     Scoring.update(r.state, dt);
     paintMeters(r);
-    if (settings.halo) Halo.draw(r.state, dt, r.cents); else Halo.clear();
+    if (Halo.shown()) Halo.draw(r.state, dt, r.cents); else Halo.clear();
     if (Live.debug) Live.debug();
     if (this.on) this.raf = requestAnimationFrame(t => this.frame(t));
   },
@@ -1412,6 +1441,8 @@ function paintMeters(r) {
    ========================================================================= */
 const Halo = {
   canvas: null, cx: null, parts: [], sparks: [], radius: 220, speed: 0.3,
+  /** Only in the tuner: behind music it takes the eye off the notes. */
+  shown() { return settings.halo && currentView === 'tuner'; },
   init() {
     this.canvas = document.getElementById('halo');
     this.cx = this.canvas.getContext('2d');
@@ -1431,7 +1462,7 @@ const Halo = {
     return { x: window.innerWidth / 2, y: Math.min(window.innerHeight * 0.42, 420) };
   },
   flare() {
-    if (!settings.halo || !this.canvas) return;
+    if (!this.shown() || !this.canvas) return;
     const { x, y } = this.center();
     const n = 18 + Math.floor(Math.random() * 10);
     for (let i = 0; i < n; i++) {
@@ -2168,11 +2199,16 @@ function drawScore() {
     return;
   }
   // Keep the current line at the top, so the next one is already in view.
-  const li = D.layout.lineOf[Math.max(0, showCursor == null ? 0 : showCursor)] || 0;
+  // Before the first note sounds (cursor -1) that is the line where playing starts.
+  const li = D.layout.lineOf[showCursor == null ? 0 : showCursor < 0 ? Math.min(D.i, D.notes.length - 1) : showCursor] || 0;
+  // A rebuilt page starts at the top: go back to where the notes were, without a visible jump.
+  const back = wrap.drawn ? null : D.scoreTop, first = !wrap.drawn && back == null;
+  wrap.drawn = true;
+  if (back != null) wrap.scrollTop = back;
   if (li !== D.lastLine) {
     D.lastLine = li;
     const L = D.layout.lines[li];
-    if (L) wrap.scrollTo({ top: Math.max(0, (L.y - 4) * (D.layout.scale || 1)), behavior: 'smooth' });
+    if (L) wrap.scrollTo({ top: Math.max(0, (L.y - 4) * (D.layout.scale || 1)), behavior: first ? 'auto' : 'smooth' });
   }
 }
 
@@ -2196,7 +2232,7 @@ function drawStatus(now) {
     html = D.mode === 'tempo' ? `Press <b>Start</b>. You get one bar of count-in at ${D.bpm} bpm.`
       : 'Press <b>Start</b> to turn on the microphone. The music waits for you on every note.';
   }
-  if (D.learn && roadFull && !D.running && !D.finished && navigator.maxTouchPoints > 0) html = `Tap: ${Mic.on ? 'play' : 'listen'} · Swipe ← →: step`;
+  if (D.learn && roadFull && !D.running && !D.finished && navigator.maxTouchPoints > 0) html = `<b>${learnTask().goal}</b> · Tap: ${Mic.on ? 'play' : 'listen'} · Swipe ← →: step`;
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
@@ -2264,10 +2300,9 @@ function setRoadFull(on) {
 function fullscreenChanged() { if (roadFull && !fullElement()) setRoadFull(false); }
 
 const roadCanvas = () => h('canvas', { class: 'road', id: 'road', role: 'img', 'aria-label': 'The four strings G, D, A and E, with the coming notes as finger numbers',
-  ...(roadFull || practiceView() === 'road' ? { 'data-halo': '' } : {}),
   title: 'Drag to move through the piece', onpointerdown: e => Road.grab(e), onpointermove: e => Road.drag(e), onpointerup: e => Road.drop(e), onpointercancel: e => Road.drop(e) });
 
-const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: D && D.learn ? 'Click to play or pause; double-click a note to play from there' : 'Click a note to go there', onclick: e => { if (D.learn) return; const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span')));
+const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', title: D && D.learn ? 'Click to play or pause; double-click a note to play from there' : 'Click a note to go there', onclick: e => { if (D.learn) return; const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span')));
 
 function roadFullView() {
   const notes = settings.practiceView === 'both';
@@ -3475,7 +3510,7 @@ function settingsView() {
     h('div', { class: 'card' }, h('h3', {}, 'Display'), h('table', { class: 'set' },
       row('Finger numbers in 3rd position', chk('showFingers')),
       row('Note names under the notes', chk('showNames'), 'Helpful at first. Turn it off once you read the notes.'),
-      row('Particle halo', chk('halo'), 'The orbiting ring that tightens and speeds up as you play in tune.'),
+      row('Particle halo', chk('halo'), 'In the tuner: an orbiting ring that tightens and speeds up as you play in tune.'),
       row('Combo pop-ups', chk('combos')))),
     h('div', { class: 'card' }, h('h3', {}, 'Sound'), h('table', { class: 'set' },
       row('Violin sound (Listen, editor)', range('synthVol', 0, 1, 0.05)),
@@ -6334,10 +6369,10 @@ const LEARN_PART = [
   { view: 'score', mode: 'tempo', k: 0.6, name: 'Notes only', goal: 'Play from the notes', how: 'The finger numbers are gone. Same slow tempo.' },
 ];
 const LEARN_WHOLE = [
-  { view: 'score', mode: 'wait', k: 1, name: 'Put together', goal: 'Put the parts together', how: 'It waits for you, so take your time.' },
-  { view: 'score', mode: 'tempo', k: 0.6, name: 'In time', goal: 'The whole piece in time', how: 'Play along with the clicks, slowly.' },
-  { view: 'score', mode: 'tempo', k: 0.8, name: 'Faster', goal: 'A little faster', how: 'The same, closer to the real tempo.' },
-  { view: 'score', mode: 'tempo', k: 1, name: 'Full tempo', goal: 'Full tempo', how: 'The whole piece, as it should sound.' },
+  { view: 'score', mode: 'wait', k: 1, name: 'Waits', goal: 'At your own pace', how: 'Press Start and play. The music waits until each note is in tune.' },
+  { view: 'score', mode: 'tempo', k: 0.6, name: '60%' },
+  { view: 'score', mode: 'tempo', k: 0.8, name: '80%' },
+  { view: 'score', mode: 'tempo', k: 1, name: '100%' },
 ];
 
 /** The practice view in use: Learn picks its own, without changing the practice page's setting. */
@@ -6395,7 +6430,12 @@ function learnRecord(key, piece) {
 const learnSteps = part => (part < D.learn.parts.length ? LEARN_PART : LEARN_WHOLE);
 function learnTask() {
   const L = D.learn, step = L.custom || learnSteps(L.part)[L.step];
-  return learnWhole() && !L.custom && L.rec.view ? { ...step, view: L.rec.view } : step;
+  if (!learnWhole() || L.custom) return step;
+  // The whole piece is one exercise at four speeds. The speed shown is the real one: it drops after a hard run.
+  const next = LEARN_WHOLE[L.step + 1], speed = Math.round(clamp(L.base * step.k * L.ease, 30, 160));
+  const text = step.goal ? {} : { goal: L.ease === 1 && step.k === 1 ? 'Full speed' : `${Math.round(speed / L.base * 100)}% speed`,
+    how: `Press Start, wait for one bar of clicks, then play along at ${speed} bpm.${next && L.ease === 1 && !L.focus ? ` When ${LEARN_PASS * 100}% goes well, ${next.name} is next.` : ''}` };
+  return { ...step, ...text, view: L.rec.view || step.view };
 }
 const learnWhole = () => D.learn.part === D.learn.parts.length;
 /** The whole piece can be followed on the strings or in the notes, at any step and while it plays. */
@@ -6472,7 +6512,7 @@ function learnTurn(d) {
   if (step < 0) { if (!part) return; part--; step = learnSteps(part).length - 1; }
   else if (step >= learnSteps(part).length) { if (part === L.parts.length) return; part++; step = 0; }
   learnGo({ part, step });
-  toast(`${part === L.parts.length ? 'Whole piece' : `Part ${part + 1}`} · ${learnTask().name}`, 1800);
+  toast(`${part === L.parts.length ? 'Whole piece' : `Part ${part + 1}`} · ${learnWhole() ? learnTask().goal : learnTask().name}`, 1800);
   if (!goOn) return;
   // Time to get the hand back to the violin. Without the clock the music waits anyway.
   if (D.mode === 'tempo') D.listenTimer = setTimeout(() => { if (D && D.learn && !D.running) practise(); }, LEARN_READY_MS);
@@ -6583,7 +6623,7 @@ function learnPlan(pass, hard) {
   }
   if (t.mode === 'tempo' && L.ease < 1) return { to: { ...here, ease: Math.min(1, L.ease / 0.85) }, label: 'A bit faster' };
   if (L.custom) return { to: { part: L.part, step: L.step }, label: 'Back to the steps' };
-  if (L.step + 1 < learnSteps(L.part).length) return { to: { part: L.part, step: L.step + 1 }, label: 'Next step' };
+  if (L.step + 1 < learnSteps(L.part).length) return { to: { part: L.part, step: L.step + 1 }, label: learnWhole() ? `On to ${LEARN_WHOLE[L.step + 1].name}` : 'Next step' };
   if (L.part < L.parts.length) return { to: { part: L.part + 1, step: 0 }, label: L.part + 1 < L.parts.length ? 'Next part' : 'The whole piece' };
   return null;
 }
@@ -6733,8 +6773,8 @@ const learnPartName = i => (i === D.learn.parts.length ? 'Whole piece' : `Part $
 /** Where you are: the section (the button opens all of them) and its steps. */
 function learnProgress() {
   const L = D.learn, n = L.parts.length, done = L.rec.done;
-  return h('div', { class: 'learn-progress' },
-    h('button', { class: 'learn-section', 'aria-haspopup': 'dialog', title: 'Choose a section', onclick: () => learnPick(true) }, learnWhole() ? 'Whole piece' : `Part ${L.part + 1}/${n}`, ' ▾'),
+  return h('div', { class: `learn-progress${learnWhole() ? ' speeds' : ''}` },
+    h('button', { class: 'learn-section', 'aria-haspopup': 'dialog', title: 'Choose a section', onclick: () => learnPick(true) }, learnWhole() ? (roadFull ? 'Whole' : 'Whole piece') : `Part ${L.part + 1}/${n}`, ' ▾'),
     learnTrail(learnSteps(L.part).map(s => s.name), L.custom ? -1 : L.step, i => i < (done[L.part] || 0), i => learnGo({ step: i })));
 }
 function learnPick(open) {
@@ -7320,14 +7360,17 @@ let currentView = 'home';
 const MIC_VIEWS = ['drill', 'tuner', 'strings', 'record'];
 
 function renderView() {
-  const view = document.getElementById('view');
+  const view = document.getElementById('view'), score = document.getElementById('score'), pageY = window.scrollY;
+  const same = !!score && !!D && renderView.piece === D; // the same piece drawn again, not another page
+  if (same) D.scoreTop = score.scrollTop;
+  renderView.piece = currentView === 'drill' ? D : null;
   view.innerHTML = '';
   for (const b of document.querySelectorAll('[data-nav]')) b.classList.toggle('primary', b.dataset.nav === (D && D.learn ? 'learn' : currentView));
   document.body.classList.toggle('full', roadFull && currentView === 'drill' && !!D);
   for (const [k, on] of [['learning', D && D.learn], ['learn-page', currentView === 'learn'], ['learn-timing', D && D.learn && D.mode === 'tempo'], ['picking', D && D.learn && D.learn.picking]]) document.body.classList.toggle(k, !!on);
   renderDock();
   if (currentView === 'home') view.append(homeView());
-  else if (currentView === 'drill' && D) { view.append(D.learn ? learnView() : drillView()); drawStatus(); Road.start(); drawScore(); }
+  else if (currentView === 'drill' && D) { view.append(D.learn ? learnView() : drillView()); drawStatus(); Road.start(); drawScore(); if (same && window.scrollY !== pageY) window.scrollTo(0, pageY); }
   else if (currentView === 'tuner') view.append(tunerView());
   else if (currentView === 'strings') view.append(stringsView());
   else if (currentView === 'record') { view.append(recordView()); drawTakeWave(); }
@@ -7339,6 +7382,25 @@ function renderView() {
   Scoring.paint();
   syncRoute();
   Wake.update();
+}
+
+/**
+ * The app goes to the background: pause, and release the speaker, the microphone and the camera for
+ * other apps. iOS also breaks a sound context kept open there, which left the app silent afterwards.
+ */
+function letGo() {
+  if (Sound.away) return;
+  Sound.away = true;
+  if (D && D.running) pauseRun(); else stopRun(); // stopRun also calls off a start or next step that is waiting
+  if (REC.state === 'recording') REC.finish(); // keeps the take; its playback stops right below
+  REC.stop();
+  Mic.stop();
+  const shown = D || LEARN.playing || SCAN.stream || currentView === 'record';
+  learnSilence();
+  if (SCAN.stream) scanStop();
+  Sound.release();
+  Store.save();
+  if (shown) renderView();
 }
 
 function go(v) {
@@ -7459,8 +7521,9 @@ function boot() {
   // Every tap: a context interrupted since the last one is resumed inside a user gesture.
   document.addEventListener('pointerdown', () => Sound.unlock());
   document.addEventListener('touchend', () => Sound.unlock());
-  document.addEventListener('visibilitychange', () => { Live.resetSmoothing(); if (Mic.on) Mic.lastT = null; Wake.update(); });
-  window.addEventListener('pagehide', () => { Sound.stopAll(); Store.save(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') letGo(); else Sound.away = false; Wake.update(); });
+  window.addEventListener('pagehide', letGo);
+  window.addEventListener('pageshow', () => { Sound.away = false; });
 
   // Drop MusicXML files anywhere to add them to My pieces.
   const drop = document.getElementById('drop');
