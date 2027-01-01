@@ -381,6 +381,7 @@ table.set td:first-child { width: 40%; }
     <button class="ghost" data-nav="scan">Scan</button>
     <button class="ghost" data-nav="theory">Theory</button>
     <button class="ghost" data-nav="settings">Settings</button>
+    <button class="ghost" data-nav="about">About</button>
   </nav>
   <div class="chips">
     <span class="chip on" id="chip-awake" hidden title="The screen will not dim or lock while you practise">☀ Screen stays on</span>
@@ -814,7 +815,7 @@ const LIBRARY_PIECES = [
 /* More tunes, easy to hard: [id, title, composer, level, bpm, fifths, time, notes,
    MuseScore score number, licence: PD or CC0].
    A note is pitch and length (w h q e s, "." dotted, r rest), "'" staccato, "(" and ")" a slur, "|" a bar line.
-   Repeats are written once, with the last ending. The start page shows the sources (musicSources). */
+   Repeats are written once, with the last ending. The About page shows the sources (aboutView). */
 const TUNES = [
   ["hanschen-klein", "Hänschen klein", "Traditional (Germany)", "Beginner", 90, 0, "4/4", "G4q E4q E4h | F4q D4q D4h | C4q D4q E4q F4q | G4q G4q G4h | G4q E4q E4h | F4q D4q D4h | C4q E4q G4q G4q | C4w | D4q D4q D4q D4q | D4q E4q F4h | E4q E4q E4q E4q | E4q F4q G4h | G4q E4q E4h | F4q D4q D4h | C4q E4q G4q G4q | C4w", 3911446, "PD"],
   ["frere-jacques", "Frère Jacques", "Traditional (France)", "Beginner", 90, 2, "2/4", "D4q E4q | F#4q D4q | D4q E4q | F#4q D4q | F#4q G4q | A4h | F#4q G4q | A4h | A4e B4e A4e G4e | F#4q D4q | A4e B4e A4e G4e | F#4q D4q | D4q A4q | D4h | D4q A4q | D4h", 32849, "PD"],
@@ -855,25 +856,6 @@ const TUNES = [
   ["king-of-the-fairies", "The King of the Fairies", "Traditional (Ireland)", "Intermediate", 130, 1, "4/4", "B4q | E4e D4e E4e F#4e G4e F#4e G4e A4e | B4q B4q G4q. A4e | B4q E4q E4e F#4e G4e E4e | F#4e G4e F#4e E4e D4q. B4e | E4e D4e E4e F#4e G4e F#4e G4e A4e | B4e A4e G4e B4e D5q. C5e | B4q E4q G4e F#4e E4e D4e | E4q E4e D4e E4h | E5q E5q B4e D5e E5e F#5e | G5e A5e G5e F#5e E5q. F#5e | E5q B4q B4e A4e B4e C#5e | D5e E5e D5e C#5e B4e C#5e D5e B4e | E5q E5q B4e D5e E5e F#5e | G5e A5e G5e F#5e E5e F#5e E5e D5e | B4e D5e E5e G5e F#5e E5e D5e F#5e | E5q E5e D5e E5q. F#5e | G5q G5e E5e F#5q F#5e D5e | E5e D5e B4e C#5e D5q. E5e | D5e B4e A4e F#4e G4e A4e B4e C#5e | D5e B4e A4e F#4e G4e F#4e E4e D4e | B4q E4q E4e F#4e G4e A4e | B4q E5q E5e D5e E5e F#5e | E5q B4q B4e A4e G4e F#4e | E4q E4e D4e E4h", 5145751, "PD"],
   ["largos-fairy-dance", "Largo's Fairy Dance", "Nathaniel Gow", "Intermediate", 140, 2, "4/4", "D5e E5e | F#5q F#5e D5e F#5q F#5e D5e | F#5q F#5e D5e C#5e D5e E5e G5e | F#5q F#5e D5e G5e F#5e E5e D5e | C#5e A4e B4e C#5e D5e E5e F#5e G5e | A5q A5e F#5e B5q B5e A5e | G5e F#5e G5e E5e A5q A5e G5e | F#5q F#5e D5e G5e F#5e E5e D5e | C#5e A4e B4e C#5e D5e E5e F#5e G5e | A5e B5e A5e F#5e B5q B5e A5e | G5e A5e G5e E5e A5q A5e G5e | F#5q F#5e D5e G5e F#5e E5e D5e | C#5e A4e B4e C#5e D5h", 4656707, "PD"],
 ];
-/** Where the built-in music comes from and its licence. Keep it complete when adding music. */
-function musicSources() {
-  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
-  const PD = 'https://creativecommons.org/publicdomain/mark/1.0/', CC0 = 'https://creativecommons.org/publicdomain/zero/1.0/';
-  const imported = LIBRARY_PIECES.filter(p => /musetrainer/.test(p.composer));
-  const own = LIBRARY_PIECES.filter(p => !imported.includes(p));
-  return h('details', { class: 'small muted' }, h('summary', {}, 'Music sources and licences'),
-    h('h4', {}, 'Tunes'),
-    h('p', {}, 'The uploader of each score on MuseScore marked it as ', link(PD, 'public domain (PD)'), ' or ', link(CC0, 'CC0'), '. The scores were found through ',
-      link('https://doi.org/10.5281/zenodo.15571083', 'PDMX'), ', a collection by Phillip Long, Zachary Novack, Julian McAuley and Taylor Berg-Kirkpatrick, licensed under ',
-      link('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0'), '. Changed here: only the melody is kept, tempos are added, and some repeats and held notes are simplified.'),
-    h('ul', {}, TUNES.map(([, title, composer, , , , , , score, licence]) => h('li', {}, link(`https://musescore.com/score/${score}`, title), ` · ${composer} · `, link(licence === 'CC0' ? CC0 : PD, licence)))),
-    h('h4', {}, 'Pieces'),
-    h('p', {}, 'Melodies adapted from piano scores in the ', link('https://github.com/musetrainer/library', 'MuseTrainer library'), ', which describes its files as public domain.'),
-    h('ul', {}, imported.map(p => h('li', {}, `${p.title} · ${shortComposer(p.composer)}`))),
-    h('p', {}, `Traditional melodies and exercises: ${own.map(p => p.title).join(', ')}.`),
-    h('h4', {}, 'Software'),
-    h('p', {}, link('https://github.com/0xfe/vexflow', 'VexFlow'), ' draws the notes and ', link('https://github.com/Stuk/jszip', 'JSZip'), ' opens compressed scores. Both are used under the MIT licence.'));
-}
 function tuneToMusicXML([, title, composer, , bpm, fifths, time, text]) {
   const [beats, beatType] = time.split('/').map(Number), notes = [], slurs = [];
   const measureLengths = text.split(' | ').map(bar => bar.split(' ').map(t => {
@@ -3557,16 +3539,35 @@ function homeView() {
         armedButton('🗑', 'Delete?', () => { Store.deletePiece(lvl.id); toast(`Deleted "${lvl.name}"`); renderView(); })))));
   })));
   root.append(h('p', { class: 'muted small' }, `A piece earns a star each time you play all of it with ${Math.round(PASS_ACC * 100)}% or more of the notes in tune. In Wait for me a note only counts if it was right the first time. Passing a piece unlocks the next; three stars and Today moves on.`));
-  root.append(musicSources());
   return root;
 }
 
 /* =========================================================================
-   Theory and Settings
+   Theory, About and Settings
    ========================================================================= */
 function theoryView() {
   return h('div', {}, h('h2', {}, 'Theory'), h('p', { class: 'muted' }, 'Short notes on what the app checks and what the music asks for. Cards also appear the first time a piece needs them.'),
     h('div', { class: 'grid' }, Object.values(THEORY).map(c => h('div', { class: 'card theory' }, h('h3', {}, c.title), h('div', { html: c.html })))));
+}
+
+/** Where the built-in music comes from and its licence. Keep it complete when adding music. */
+function aboutView() {
+  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+  const PD = 'https://creativecommons.org/publicdomain/mark/1.0/', CC0 = 'https://creativecommons.org/publicdomain/zero/1.0/';
+  const imported = LIBRARY_PIECES.filter(p => /musetrainer/.test(p.composer));
+  const own = LIBRARY_PIECES.filter(p => !imported.includes(p));
+  return h('div', {}, h('h2', {}, 'About'), h('p', { class: 'muted' }, 'Where the built-in music comes from, and its licences.'),
+    h('div', { class: 'card' }, h('h3', {}, 'Tunes'),
+    h('p', {}, 'The uploader of each score on MuseScore marked it as ', link(PD, 'public domain (PD)'), ' or ', link(CC0, 'CC0'), '. The scores were found through ',
+      link('https://doi.org/10.5281/zenodo.15571083', 'PDMX'), ', a collection by Phillip Long, Zachary Novack, Julian McAuley and Taylor Berg-Kirkpatrick, licensed under ',
+      link('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0'), '. Changed here: only the melody is kept, tempos are added, and some repeats and held notes are simplified.'),
+    h('ul', {}, TUNES.map(([, title, composer, , , , , , score, licence]) => h('li', {}, link(`https://musescore.com/score/${score}`, title), ` · ${composer} · `, link(licence === 'CC0' ? CC0 : PD, licence))))),
+    h('div', { class: 'card' }, h('h3', {}, 'Pieces'),
+    h('p', {}, 'Melodies adapted from piano scores in the ', link('https://github.com/musetrainer/library', 'MuseTrainer library'), ', which describes its files as public domain.'),
+    h('ul', {}, imported.map(p => h('li', {}, `${p.title} · ${shortComposer(p.composer)}`))),
+    h('p', {}, `Traditional melodies and exercises: ${own.map(p => p.title).join(', ')}.`)),
+    h('div', { class: 'card' }, h('h3', {}, 'Software'),
+    h('p', {}, link('https://github.com/0xfe/vexflow', 'VexFlow'), ' draws the notes and ', link('https://github.com/Stuk/jszip', 'JSZip'), ' opens compressed scores. Both are used under the MIT licence.')));
 }
 
 function settingsView() {
@@ -7535,6 +7536,7 @@ function renderView() {
   else if (currentView === 'scan') { view.append(scanView()); drawScan(); }
   else if (currentView === 'learn') { view.append(learnPage()); if (LEARN.stage === 'check') drawLearn(); }
   else if (currentView === 'theory') view.append(theoryView());
+  else if (currentView === 'about') view.append(aboutView());
   else if (currentView === 'settings') view.append(settingsView());
   Scoring.paint();
   syncRoute();
@@ -7599,7 +7601,7 @@ function openRoute() {
     const track = TRACK_BY_ID[trackId], idx = track ? track.levels.findIndex(l => l.id === decodeURIComponent(raw)) : -1;
     return idx >= 0 ? learnOpen(trackId, idx) : go('learn');
   }
-  go(['learn', 'tuner', 'strings', 'record', 'editor', 'scan', 'theory', 'settings'].includes(view) ? view : 'home');
+  go(['learn', 'tuner', 'strings', 'record', 'editor', 'scan', 'theory', 'settings', 'about'].includes(view) ? view : 'home');
 }
 
 /* =========================================================================
