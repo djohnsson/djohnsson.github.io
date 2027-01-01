@@ -214,17 +214,24 @@ body.learning, body.learning .score-wrap, body.learn-page, body.learn-page .scor
 .learn-goal { margin: 10px 0 12px; }
 .learn-goal h2 { font-size: 26px; margin: 2px 0 4px; }
 .learn-progress { margin: 8px 0; }
-.learn-parts { display: flex; gap: 4px; }
-.learn-parts button { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--muted); font-size: 12px; }
-.learn-parts button.whole { flex: 1.6; }
+body.learning .score-wrap { touch-action: none; }
+.road-full .results { touch-action: pan-y; }
+.learn-progress { display: flex; align-items: center; gap: 10px; }
+.learn-section { flex: none; font-weight: 700; white-space: nowrap; }
+body.picking #dock, body.picking header.top { display: none; }
+.learn-pick { position: fixed; inset: 0; z-index: 20; overflow: auto; background: var(--bg); touch-action: pan-y; overscroll-behavior: contain;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px)); }
+.learn-pick > .row { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-bottom: 8px; flex-wrap: nowrap; }
+.learn-pick > .row button { min-width: 48px; min-height: 48px; }
+.learn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 10px; }
+.learn-grid button { text-align: left; padding: 10px; min-height: 110px; white-space: normal; }
+.learn-grid button.now { border: 2px solid var(--accent); background: var(--accent-soft); }
+.learn-grid svg { display: block; width: 100%; max-height: 100px; margin-top: 6px; }
 #learn-click { border-color: var(--accent); background: var(--accent-soft); font-weight: 700; }
 #learn-click.off { border-color: var(--line); background: none; color: var(--muted); text-decoration: line-through; }
-.learn-parts .more { align-self: center; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.learn-parts button.now { color: var(--ink); font-weight: 700; }
-.learn-parts i { display: block; height: 6px; margin-top: 3px; border-radius: 3px; background: var(--line); overflow: hidden; }
-.learn-parts .now i { outline: 2px solid var(--accent); outline-offset: 1px; }
-.learn-parts b { display: block; height: 100%; background: var(--ok); }
-.learn-trail { display: flex; list-style: none; margin: 10px 0 0; padding: 0; }
+.learn-trail { display: flex; flex: 1; min-width: 0; list-style: none; margin: 0; padding: 0; }
+.learn-trail span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.learn > .learn-trail { margin-top: 10px; }
 .learn-trail li { flex: 1; min-width: 0; }
 .learn-trail li > * { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 4px; border: 0; background: none; color: var(--muted); text-align: left; font-size: 14px; }
 .learn-trail i { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line); display: flex; align-items: center; justify-content: center; font-style: normal; font-size: 12px; font-weight: 700; }
@@ -233,7 +240,6 @@ body.learning, body.learning .score-wrap, body.learn-page, body.learn-page .scor
 .learn-trail .now i { border-color: var(--accent); background: var(--accent); color: #fff; }
 @media (max-width: 640px) { .learn-trail li { flex: 0 0 auto; } .learn-trail li.now { flex: 1; } .learn-trail li:not(.now) span { display: none; } }
 .road-full .learn-progress { margin: 2px 0; }
-.road-full .learn-trail { display: none; }
 .learn-bad { color: var(--warn); }
 .learn .road, .learn .score-wrap { margin-top: 10px; }
 .learn-choose > .row + .row { margin-top: 12px; }
@@ -254,7 +260,6 @@ body.learning #dock .hud, body.learn-timing #dock { display: none; }
   body.learn-page main { padding: 10px; }
   .learn button, .learn select, .learn input[type=text] { min-height: 44px; }
   .learn select, .learn input[type=text] { font-size: 16px; } /* smaller makes iPhones zoom in */
-  .learn .learn-parts button { min-height: 32px; }
   .learn .learn-trail li > button { min-height: 40px; }
   .learn-goal h2 { font-size: 21px; }
   .learn-goal { margin: 6px 0; }
@@ -316,9 +321,9 @@ table.set td:first-child { width: 40%; }
   .road-full { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-template-rows: auto auto minmax(0, 1fr); column-gap: 8px; row-gap: 2px; overscroll-behavior: none;
     padding-top: calc(4px + env(safe-area-inset-top, 0px)); }
   .road-full > .row { grid-area: 1 / 1 / 2 / 6; flex-wrap: nowrap; gap: 6px; }
-  .road-full > .learn-progress { grid-area: 1 / 4 / 2 / 7; align-self: center; margin: 0; }
+  .road-full > .learn-progress { grid-area: 1 / 4 / 2 / 8; align-self: center; margin: 0; }
   .road-full:has(> .learn-progress) > .row { grid-column: 1 / 4; }
-  .road-full:has(> .learn-progress) > .road-play { grid-column: 7 / 13; }
+  .road-full:has(> .learn-progress) > .road-play { grid-column: 8 / 13; justify-content: flex-end; }
   .road-full > .road-play { grid-area: 1 / 6 / 2 / 13; flex-wrap: nowrap; gap: 6px; }
   .road-full > .status { grid-area: 2 / 1 / 3 / 13; margin: 0; min-height: 20px; font-size: 14px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .road-full > .road { grid-area: 3 / 1 / 4 / 7; width: 100%; height: 100%; }
@@ -328,14 +333,19 @@ table.set td:first-child { width: 40%; }
   .road-full .results .big { font-size: 20px; }
   .road-full .results p { margin: 2px 0 6px; }
   .road-full button { min-height: 40px; min-width: 40px; padding: 4px 8px; font-size: 14px; white-space: nowrap; }
-  .road-full .learn-parts { gap: 2px; }
-  .road-full .learn-parts button { min-width: 0; padding: 2px 0; font-size: 11px; overflow: hidden; }
+  .road-full .learn-progress { gap: 4px; }
+  .road-full .learn-trail { justify-content: space-between; }
+  .road-full .learn-trail li, .road-full .learn-trail li.now { flex: 0 0 auto; }
+  .road-full .learn-trail span { display: none; }
+  .road-full .learn-trail button { min-width: 34px; padding: 4px; justify-content: center; }
+  .road-full .learn-section { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+  .road-full .learn-grid button { white-space: normal; padding: 10px; }
   .road-full .seg button { padding: 4px 6px; font-size: 13px; }
-  .road-full .hud, .road-full .word, .road-full .where, .road-full .spacer, .road-full .scrub span, .road-full .scrub button:first-child { display: none; }
+  .road-full .hud, .road-full .word, .road-full .where, .road-full > .row .spacer, .road-full .scrub span, .road-full .scrub button:first-child { display: none; }
   .road-full .road-play .scrub { flex: 1 1 0; order: 0; gap: 2px; }
   .road-full .road-play > button { flex: none; }
   .road-full .scrub input { min-width: 0; }
-  .road-full:has(> .learn-progress) .scrub button { display: none; } /* swiping does it */
+  .road-full:has(> .learn-progress) .scrub { display: none; } /* swipes and the section button do it */
 }
 </style>
 </head>
@@ -2163,6 +2173,7 @@ function drawStatus(now) {
     html = D.mode === 'tempo' ? `Press <b>Start</b>. You get one bar of count-in at ${D.bpm} bpm.`
       : 'Press <b>Start</b> to turn on the microphone. The music waits for you on every note.';
   }
+  if (D.learn && roadFull && !D.running && !D.finished && navigator.maxTouchPoints > 0) html = `Tap: ${Mic.on ? 'play' : 'listen'} · Swipe ← → step · ↑ ↓ bar`;
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
@@ -6379,7 +6390,7 @@ function learnBack() {
 }
 
 /* ---------- Swiping: left goes on, right goes back ---------- */
-const SWIPE_MIN = 50, SWIPE_FAR = 0.45, LEARN_READY_MS = 3000;
+const SWIPE_MIN = 50, SWIPE_FAR = 0.45, SWIPE_FAR_MIN = 180, LEARN_READY_MS = 3000;
 /** One step on or back, across the parts. From a single bar or a free choice, back means back to the step. */
 function learnTurn(d) {
   const L = D.learn, goOn = Mic.on && D.running !== 'demo', off = L.focus || L.custom;
@@ -6437,40 +6448,37 @@ function learnNoteAt(e) {
 /** A tap always changes between playing and pausing. On a note, it also says where to play from. */
 function learnPress(e) {
   if (D.running) return pauseRun();
-  const i = learnNoteAt(e), listening = D.paused === 'demo';
-  if (i < 0 && D.finished) return D.finished.next ? learnNext() : restartRun();
+  // Only the Start button turns the microphone on. Without it, a tap plays the music to you.
+  const i = learnNoteAt(e), listening = D.paused === 'demo' || !Mic.on;
+  if (i < 0 && D.finished && !listening) return D.finished.next ? learnNext() : restartRun();
   if (i >= 0) { scrubTo(i); scrubEnd(); }
   if (listening) startTimeline(true); else practise();
 }
 /**
  * Listens on the whole page, so a swipe works wherever the hand lands. Slow and slanted swipes
- * count: the other hand holds a violin. A drag that starts sideways never moves the 3D strings.
- * The top half of the screen changes the step, the bottom half moves in the music.
+ * count: the other hand holds a violin. Sideways changes the step. Down goes on in the music and up
+ * goes back, the way the strings move; outside fullscreen only on the music, as the page scrolls.
  */
 function learnSwipes() {
   let at = null, down = null;
-  const practising = () => currentView === 'drill' && D && D.learn;
+  const practising = () => currentView === 'drill' && D && D.learn && !D.learn.picking;
   const on = () => practising() || (currentView === 'learn' && (LEARN.stage === 'check' || LEARN.stage === 'save'));
   document.addEventListener('pointerdown', e => {
     if (!e.isPrimary) { at = down = null; return; } // two fingers: zooming
     down = { x: e.clientX, y: e.clientY };
-    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo') ? { ...down, side: null, top: practising() && e.clientY < window.innerHeight / 2 } : null;
+    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo')
+      ? { ...down, upright: practising() && !e.target.closest('.results') && (roadFull || !!e.target.closest('.road, .score-wrap')) } : null;
   }, true);
-  document.addEventListener('pointermove', e => {
-    if (!at || !e.isPrimary) return;
-    const dx = Math.abs(e.clientX - at.x), dy = Math.abs(e.clientY - at.y);
-    if (at.side == null && Math.max(dx, dy) > 10) at.side = dx > dy;
-    if (at.top || at.side !== false) e.stopPropagation();
-  }, true);
+  // A finger swipes; only the mouse drags the strings.
+  document.addEventListener('pointermove', e => { if (at && e.isPrimary && practising()) e.stopPropagation(); }, true);
   document.addEventListener('pointerup', e => {
     const a = at;
     if (!e.isPrimary) return;
     at = null;
-    const dx = a ? e.clientX - a.x : 0, d = dx < 0 ? 1 : -1;
-    if (!a || !(a.side || a.top) || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(e.clientY - a.y) * (a.top ? 0.5 : 1) || !on()) return;
-    if (!practising()) learnTurnLine(d);
-    else if (a.top) learnTurn(d);
-    else learnSkip(d, Math.abs(dx) > window.innerWidth * SWIPE_FAR);
+    if (!a || !on()) return;
+    const dx = e.clientX - a.x, dy = e.clientY - a.y, x = Math.abs(dx), y = Math.abs(dy);
+    if (x >= SWIPE_MIN && x >= y) { if (practising()) learnTurn(dx < 0 ? 1 : -1); else learnTurnLine(dx < 0 ? 1 : -1); }
+    else if (a.upright && y >= SWIPE_MIN && y > x) learnSkip(dy > 0 ? 1 : -1, y > Math.max(SWIPE_FAR_MIN, window.innerHeight * SWIPE_FAR));
   }, true);
   document.addEventListener('pointercancel', () => { at = null; }, true);
   // A click comes after a tap but also after a mouse drag, which is told apart by the distance.
@@ -6607,7 +6615,7 @@ function learnTiming(dt, now) {
 }
 
 function learnChooser() {
-  const L = D.learn, t = learnTask(), close = to => { L.choosing = false; learnGo(to); };
+  const L = D.learn, t = learnTask();
   const pick = (view, mode) => {
     if (learnWhole()) {
       L.rec.view = view;
@@ -6619,13 +6627,10 @@ function learnChooser() {
   const seg = (items, now, set) => h('div', { class: 'seg' }, items.map(([v, label]) => h('button', { class: v === now ? 'sel' : '', onclick: () => set(v) }, label)));
   const out = h('span', {}, `${D.bpm} bpm`);
   return h('div', { class: 'card learn-choose' },
-    h('div', { class: 'row' }, L.parts.map(([a, b], i) => h('button', { class: i === L.part ? 'on' : '', title: `Bars ${a}–${b}`, onclick: () => close({ part: i, step: Math.min(L.rec.done[i] || 0, LEARN_PART.length - 1) }) },
-      `${(L.rec.done[i] || 0) >= LEARN_PART.length ? '✓ ' : ''}Part ${i + 1}`)),
-      h('button', { class: L.part === L.parts.length ? 'on' : '', onclick: () => close({ part: L.parts.length, step: Math.min(L.rec.done[L.parts.length] || 0, LEARN_WHOLE.length - 1) }) }, 'Whole piece')),
     h('div', { class: 'row' },
       seg([['wait', 'Pitch'], ['tempo', 'Timing']], t.mode, m => pick(t.view, m)),
       seg([['road', '3D'], ['both', '3D + notes'], ['score', 'Notes']], t.view, v => pick(v, t.mode)),
-      D.to > D.from || L.focus ? h('label', { class: 'row' }, 'Only bar', h('select', { onchange: e => close({ focus: +e.target.value || null, custom: L.custom }) },
+      D.to > D.from || L.focus ? h('label', { class: 'row' }, 'Only bar', h('select', { onchange: e => learnGo({ focus: +e.target.value || null, custom: L.custom }) },
         h('option', { value: '' }, '–'), learnBars().map(b => h('option', { value: b, selected: b === L.focus }, b)))) : null),
     h('div', { class: 'row' },
       h('label', { class: 'row' }, 'Tempo', h('input', { type: 'range', min: 30, max: 160, step: 1, value: D.bpm, oninput: e => { stopRun(); D.bpm = +e.target.value; L.ease = D.bpm / (L.base * t.k); out.textContent = `${D.bpm} bpm`; }, onchange: () => { resetRun(); renderView(); } }), out),
@@ -6646,18 +6651,50 @@ function learnTrail(names, now, done, go) {
     return h('li', { class: cls, 'aria-current': i === now ? 'step' : null }, go ? h('button', { title: name, 'aria-label': `Step ${i + 1}: ${name}${ticked ? ', done' : ''}`, onclick: () => go(i) }, kids) : h('div', {}, kids));
   }));
 }
-const LEARN_SHOWN = 4;
-/** Where you are: a bar with one piece per part (filled as its steps are done), and the steps of this part. */
+const learnPartName = i => (i === D.learn.parts.length ? 'Whole piece' : `Part ${i + 1}`);
+/** Where you are: the section (the button opens all of them) and its steps. */
 function learnProgress() {
   const L = D.learn, n = L.parts.length, done = L.rec.done;
-  const label = i => (i === n ? 'Whole piece' : `Part ${i + 1}: bars ${L.parts[i].join('–')}`), of = i => (i === n ? LEARN_WHOLE : LEARN_PART).length;
-  // A long piece shows only the parts around this one.
-  const all = [...L.parts.keys(), n], from = n < LEARN_SHOWN + 1 ? 0 : clamp(L.part - 1, 0, n + 1 - LEARN_SHOWN), to = n < LEARN_SHOWN + 1 ? n + 1 : from + LEARN_SHOWN;
   return h('div', { class: 'learn-progress' },
-    h('div', { class: 'learn-parts' }, from > 0 ? h('span', { class: 'more' }, '…') : null, all.slice(from, to).map(i => h('button', { class: `${i === L.part ? 'now' : ''}${i === n ? ' whole' : ''}`, title: label(i), 'aria-label': `${label(i)}, ${done[i] || 0} of ${of(i)} steps done`, 'aria-current': i === L.part ? 'true' : null,
-      onclick: () => learnGo({ part: i, step: Math.min(done[i] || 0, of(i) - 1) }) },
-    h('span', {}, i === n ? 'Whole' : String(i + 1)), h('i', {}, h('b', { style: `width:${Math.min(1, (done[i] || 0) / of(i)) * 100}%` })))), to <= n ? h('span', { class: 'more' }, `… of ${n}`) : null),
+    h('button', { class: 'learn-section', 'aria-haspopup': 'dialog', title: 'Choose a section', onclick: () => learnPick(true) }, learnWhole() ? 'Whole piece' : `Part ${L.part + 1}/${n}`, ' ▾'),
     learnTrail(learnSteps(L.part).map(s => s.name), L.custom ? -1 : L.step, i => i < (done[L.part] || 0), i => learnGo({ step: i })));
+}
+function learnPick(open) {
+  if (open && D.running) pauseRun();
+  clearTimeout(D.listenTimer);
+  D.learn.picking = open;
+  renderView();
+  const now = open && document.querySelector('.learn-pick .now');
+  if (now) now.scrollIntoView({ block: 'center' });
+}
+/** The first notes of a section on a small staff, to recognise it by. Drawn here: a full score for each would be slow. */
+function learnPeek(notes) {
+  const first = notes.filter(n => !n.isRest).slice(0, 6), E4 = 30, y = d => 44 - (d - E4) * 4;
+  const line = (x1, y1, x2, y2, w = 1) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="currentColor" stroke-width="${w}"/>`;
+  let out = [0, 2, 4, 6, 8].map(k => line(0, y(E4 + k), 160, y(E4 + k), 0.7)).join('');
+  first.forEach((n, i) => {
+    const d = n.octave * 7 + 'CDEFGAB'.indexOf(n.step), x = 16 + i * 25, cy = y(d), up = d < E4 + 4, open = n.vexDuration === 'h' || n.vexDuration === 'w', sx = up ? x + 4.6 : x - 4.6, end = up ? cy - 27 : cy + 27;
+    for (let l = E4 - 2; l >= d; l -= 2) out += line(x - 9, y(l), x + 9, y(l), 0.9);
+    for (let l = E4 + 10; l <= d; l += 2) out += line(x - 9, y(l), x + 9, y(l), 0.9);
+    if (n.alter) out += `<text x="${x - 14}" y="${cy + 5}" font-size="14" fill="currentColor">${n.alter > 0 ? '♯' : '♭'}</text>`;
+    out += `<ellipse cx="${x}" cy="${cy}" rx="5.2" ry="3.8" transform="rotate(-20 ${x} ${cy})" stroke="currentColor" stroke-width="1.4" fill="${open ? 'none' : 'currentColor'}"/>`;
+    if (n.vexDuration !== 'w') out += line(sx, cy, sx, end, 1.3);
+    if (n.vexDuration === '8' || n.vexDuration === '16') out += line(sx, end, sx + 7, end + (up ? 8 : -8), 1.8);
+    if (n.dotted) out += `<circle cx="${x + 9}" cy="${cy - 2}" r="1.5" fill="currentColor"/>`;
+  });
+  return `<svg viewBox="0 -14 160 86" aria-hidden="true">${out}</svg>`;
+}
+/** All sections, large enough to hit with a violin in the hand. */
+function learnSections() {
+  const L = D.learn, n = L.parts.length, done = L.rec.done, bars = barsOf(D.piece.notes, D.piece.measureLengths, barBeatsOf(D.piece));
+  return h('div', { class: 'learn-pick', role: 'dialog', 'aria-label': 'Sections' },
+    h('div', { class: 'row' }, h('b', {}, D.level.name), h('span', { class: 'spacer' }), h('button', { 'aria-label': 'Close', onclick: () => learnPick(false) }, '✕')),
+    h('div', { class: 'learn-grid' }, [n, ...L.parts.keys()].map(i => {
+      const of = (i === n ? LEARN_WHOLE : LEARN_PART).length, d = Math.min(of, done[i] || 0);
+      return h('button', { class: i === L.part ? 'now' : '', 'aria-current': i === L.part ? 'true' : null, onclick: () => { L.picking = false; learnGo({ part: i, step: Math.min(d, of - 1) }); } },
+        h('b', {}, learnPartName(i)), h('span', { class: 'muted small' }, ` ${i === n ? `${bars.length} bars` : `bars ${L.parts[i].join('–')}`} · ${d === of ? '✓' : `${d}/${of}`}`),
+        h('div', { html: learnPeek(D.piece.notes.slice(bars[i === n ? 0 : L.parts[i][0] - 1].start)) }));
+    })));
 }
 
 function learnResult(r) {
@@ -6691,10 +6728,11 @@ function learnView() {
     D.finished && !D.running ? learnResult(D.finished) : null,
     h('div', { class: 'status', id: 'status' }),
     h('div', { class: 'road-play' }, listenButton(), startButton(),
-      t.mode === 'tempo' ? h('button', { id: 'learn-click', class: settings.learnClick === false ? 'off' : '', 'aria-pressed': String(settings.learnClick !== false), 'aria-label': 'Metronome', title: 'Metronome on or off (keyboard: M). The count-in always sounds.', onclick: learnClicks }, '♩') : null,
+      h('button', { id: 'learn-click', class: settings.learnClick === false ? 'off' : '', 'aria-pressed': String(settings.learnClick !== false), 'aria-label': 'Metronome', title: 'Metronome on or off (keyboard: M). The count-in always sounds.', onclick: learnClicks }, '♩ Click'),
       scrubBar()),
     t.view === 'score' ? null : roadCanvas(),
-    t.view === 'road' ? null : scoreBox());
+    t.view === 'road' ? null : scoreBox(),
+    L.picking ? learnSections() : null);
 }
 
 /* ---------- Choosing a piece ---------- */
@@ -7081,7 +7119,7 @@ function renderView() {
   view.innerHTML = '';
   for (const b of document.querySelectorAll('[data-nav]')) b.classList.toggle('primary', b.dataset.nav === (D && D.learn ? 'learn' : currentView));
   document.body.classList.toggle('full', roadFull && currentView === 'drill' && !!D);
-  for (const [k, on] of [['learning', D && D.learn], ['learn-page', currentView === 'learn'], ['learn-timing', D && D.learn && D.mode === 'tempo']]) document.body.classList.toggle(k, !!on);
+  for (const [k, on] of [['learning', D && D.learn], ['learn-page', currentView === 'learn'], ['learn-timing', D && D.learn && D.mode === 'tempo'], ['picking', D && D.learn && D.learn.picking]]) document.body.classList.toggle(k, !!on);
   renderDock();
   if (currentView === 'home') view.append(homeView());
   else if (currentView === 'drill' && D) { view.append(D.learn ? learnView() : drillView()); drawStatus(); Road.start(); drawScore(); }
@@ -7159,6 +7197,7 @@ function onKeyDown(e) {
   if (currentView === 'learn') { if (learnKey(e)) e.preventDefault(); return; }
   if (currentView !== 'drill' || !D) return;
   const k = e.key.toLowerCase();
+  if (D.learn && D.learn.picking) { if (k === 'escape') learnPick(false); return; }
   if (k === ' ') {
     e.preventDefault();
     // A button keeps focus after a click; Space is for playing, not for pressing it again (Enter does).
@@ -7171,7 +7210,7 @@ function onKeyDown(e) {
   } else if (k === 'f' && (roadFull || D.learn || settings.practiceView !== 'score')) setRoadFull(!roadFull);
   else if (k === 'escape' && roadFull) setRoadFull(false);
   else if (k === 'n' && roadFull && !D.learn) toggleFullNotes();
-  else if (k === 'm' && D.learn && D.mode === 'tempo') learnClicks();
+  else if (k === 'm' && D.learn) learnClicks();
   else if (k === 's') practise();
   else if (k === 'l') listen();
   else if (k === 'r') restartRun();
