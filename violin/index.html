@@ -7578,6 +7578,7 @@ function go(v) {
   currentView = v;
   renderView();
   window.scrollTo(0, 0);
+  Update.apply();
 }
 
 function currentRoute() {
@@ -7642,6 +7643,36 @@ function onKeyDown(e) {
   else if (k === 'r') restartRun();
 }
 
+/** Browsers may reuse a saved copy of the page for 10 minutes, so ask the server at launch and on return. */
+const Update = {
+  ready: false,
+  /** At launch a new version loads at once; otherwise it waits until you change page. */
+  async check(launch = false) {
+    if (!/^https?:$/.test(location.protocol)) return;
+    try {
+      const res = await fetch(location.pathname, { cache: 'no-cache' });
+      const html = res.ok ? await res.text() : '';
+      if (!html.includes(STORE_KEY) || !/<\/html>\s*$/.test(html)) return; // an error or Wi-Fi sign-in page
+      const running = [...document.querySelectorAll('style, script:not([src])')].map(e => e.textContent);
+      this.ready = running.some(text => !html.includes(text));
+      if (launch) this.apply();
+    } catch (e) { /* offline: keep what we have */ }
+  },
+  /** Called on arriving at a page. Never reloads during practice or when something unsaved would be lost. */
+  apply() {
+    if (!this.ready || !['home', 'learn', 'theory', 'about'].includes(currentView)) return;
+    if (REC.take || SCAN.stage !== 'start' || SCAN.parts.length || LEARN.stage !== 'pick') return;
+    if ([...document.querySelectorAll('input[type=file]')].some(i => i.files && i.files.length)) return; // importing
+    try {
+      // Servers can disagree for a moment after publishing; never reload in a loop.
+      if (Date.now() - (+sessionStorage.getItem('violin-updated') || 0) < 60000) return;
+      sessionStorage.setItem('violin-updated', Date.now());
+    } catch (e) { return; }
+    Store.save();
+    location.reload();
+  },
+};
+
 /** The Home Screen icon keeps the address it was made from, so each launch would open that piece. A reload stays put. */
 function forgetSavedPage() {
   const app = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
@@ -7688,7 +7719,7 @@ function boot() {
   // Every tap: a context interrupted since the last one is resumed inside a user gesture.
   document.addEventListener('pointerdown', () => Sound.unlock());
   document.addEventListener('touchend', () => Sound.unlock());
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') letGo(); else Sound.away = false; Wake.update(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') letGo(); else { Sound.away = false; Update.check(); } Wake.update(); });
   window.addEventListener('pagehide', letGo);
   window.addEventListener('pageshow', () => { Sound.away = false; });
 
@@ -7713,6 +7744,7 @@ function boot() {
 
   window.addEventListener('hashchange', openRoute);
   openRoute();
+  Update.check(true);
 }
 if (typeof document !== 'undefined') boot();
 </script>
