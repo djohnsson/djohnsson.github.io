@@ -214,7 +214,6 @@ body.learning, body.learning .score-wrap, body.learn-page, body.learn-page .scor
 .learn-goal { margin: 10px 0 12px; }
 .learn-goal h2 { font-size: 26px; margin: 2px 0 4px; }
 .learn-progress { margin: 8px 0; }
-body.learning .score-wrap { touch-action: none; }
 .road-full .results { touch-action: pan-y; }
 .learn-progress { display: flex; align-items: center; gap: 10px; }
 .learn-section { flex: none; font-weight: 700; white-space: nowrap; }
@@ -345,7 +344,10 @@ table.set td:first-child { width: 40%; }
   .road-full .road-play .scrub { flex: 1 1 0; order: 0; gap: 2px; }
   .road-full .road-play > button { flex: none; }
   .road-full .scrub input { min-width: 0; }
-  .road-full:has(> .learn-progress) .scrub { display: none; } /* swipes and the section button do it */
+  /* Of the slider only "back one bar" fits; the section button and dragging the strings do the rest. */
+  .road-full:has(> .learn-progress) .scrub { flex: none; margin: 0; }
+  .road-full:has(> .learn-progress) .scrub > :not(button:nth-child(2)) { display: none; }
+  .road-full:has(> .learn-progress) .road-play button { padding: 4px 6px; font-size: 13px; min-width: 34px; }
 }
 </style>
 </head>
@@ -2173,7 +2175,7 @@ function drawStatus(now) {
     html = D.mode === 'tempo' ? `Press <b>Start</b>. You get one bar of count-in at ${D.bpm} bpm.`
       : 'Press <b>Start</b> to turn on the microphone. The music waits for you on every note.';
   }
-  if (D.learn && roadFull && !D.running && !D.finished && navigator.maxTouchPoints > 0) html = `Tap: ${Mic.on ? 'play' : 'listen'} · Swipe ← → step · ↑ ↓ bar`;
+  if (D.learn && roadFull && !D.running && !D.finished && navigator.maxTouchPoints > 0) html = `Tap: ${Mic.on ? 'play' : 'listen'} · Swipe ← →: step`;
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
@@ -2244,7 +2246,7 @@ const roadCanvas = () => h('canvas', { class: 'road', id: 'road', role: 'img', '
   ...(roadFull || practiceView() === 'road' ? { 'data-halo': '' } : {}),
   title: 'Drag to move through the piece', onpointerdown: e => Road.grab(e), onpointermove: e => Road.drag(e), onpointerup: e => Road.drop(e), onpointercancel: e => Road.drop(e) });
 
-const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: D && D.learn ? 'Click to play or pause; click a note to play from there' : 'Click a note to go there', onclick: e => { if (D.learn) return; const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span')));
+const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: D && D.learn ? 'Click to play or pause; double-click a note to play from there' : 'Click a note to go there', onclick: e => { if (D.learn) return; const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span')));
 
 function roadFullView() {
   const notes = settings.practiceView === 'both';
@@ -6394,7 +6396,7 @@ function learnBack() {
 }
 
 /* ---------- Swiping: left goes on, right goes back ---------- */
-const SWIPE_MIN = 50, SWIPE_FAR = 0.45, SWIPE_FAR_MIN = 180, LEARN_READY_MS = 3000;
+const SWIPE_MIN = 50, LEARN_READY_MS = 3000;
 /** One step on or back, across the parts. From a single bar or a free choice, back means back to the step. */
 function learnTurn(d) {
   const L = D.learn, goOn = Mic.on && D.running !== 'demo', off = L.focus || L.custom;
@@ -6420,19 +6422,6 @@ function learnTurnLine(d) {
   window.scrollTo(0, 0);
 }
 function learnUnsave() { LEARN.title = document.getElementById('learn-title').value; LEARN.stage = 'check'; renderView(); }
-/** Moving in the music: on a bar, back to the start of this bar (again: the one before), or to the start of it all. */
-function learnSkip(d, far) {
-  const listening = D.running === 'demo', was = D.running;
-  if (d < 0 && far && !listening) {
-    D.at = 0;
-    stopRun();
-    D.finished = null;
-    resetRun();
-    renderView();
-  } else if (d < 0 && far) { scrubTo(0); scrubEnd(); } else scrubBars(d);
-  toast(far && d < 0 ? 'From the start' : `Bar ${D.from + barIndexOf(D.running === 'wait' ? D.i : D.at || 0)}`, 900);
-  if (Mic.on && !D.running && !D.finished && (was !== 'demo' && was !== 'tempo' || far && !listening)) practise();
-}
 /** The metronome on or off, also while it plays. */
 function learnClicks() {
   settings.learnClick = settings.learnClick === false;
@@ -6449,19 +6438,34 @@ function learnNoteAt(e) {
   const wrap = document.getElementById('score'), x = D.layout.vexNotes[i].getAbsoluteX() * (D.layout.scale || 1) - wrap.scrollLeft + wrap.getBoundingClientRect().left;
   return Math.abs(e.clientX - x) <= 24 ? i : -1;
 }
-/** A tap always changes between playing and pausing. On a note, it also says where to play from. */
+/**
+ * A tap plays or pauses, a double tap on a note plays from there. The first tap acts at once, so that
+ * pausing isn't late; the second one overrules it. The note is looked up at the first tap, as the
+ * music may scroll in between. Only Start turns the microphone on: without it, taps play the music to you.
+ */
+const DOUBLE_MS = 350;
+let lastTap = null;
 function learnPress(e) {
+  const now = performance.now(), p = lastTap;
+  if (p && p.D === D && p.note >= 0 && now - p.t < DOUBLE_MS && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 40) {
+    clearTimeout(p.timer);
+    lastTap = null;
+    stopRun();
+    D.finished = null;
+    D.at = playableFrom(p.note);
+    resetRun();
+    return p.listening ? startTimeline(true) : practise();
+  }
+  const listening = D.running === 'demo' || D.paused === 'demo' || !Mic.on, tap = lastTap = { D, x: e.clientX, y: e.clientY, t: now, note: learnNoteAt(e), listening };
   if (D.running) return pauseRun();
-  // Only the Start button turns the microphone on. Without it, a tap plays the music to you.
-  const i = learnNoteAt(e), listening = D.paused === 'demo' || !Mic.on;
-  if (i < 0 && D.finished && !listening) return D.finished.next ? learnNext() : restartRun();
-  if (i >= 0) { scrubTo(i); scrubEnd(); }
-  if (listening) startTimeline(true); else practise();
+  if (!D.finished || listening) return listening ? startTimeline(true) : practise();
+  // After a run a tap may open the next part, where the note would be gone: wait for the second tap.
+  const on = () => { if (D === tap.D && D.finished && !D.running) { if (D.finished.next) learnNext(); else restartRun(); } };
+  if (tap.note >= 0) tap.timer = setTimeout(on, DOUBLE_MS); else on();
 }
 /**
  * Listens on the whole page, so a swipe works wherever the hand lands. Slow and slanted swipes
- * count: the other hand holds a violin. Sideways changes the step. Up goes on in the music and
- * down goes back; outside fullscreen only on the music, as the page scrolls.
+ * count: the other hand holds a violin. Only sideways: up and down scroll the notes and drag the strings.
  */
 function learnSwipes() {
   let at = null, down = null;
@@ -6470,19 +6474,21 @@ function learnSwipes() {
   document.addEventListener('pointerdown', e => {
     if (!e.isPrimary) { at = down = null; return; } // two fingers: zooming
     down = { x: e.clientX, y: e.clientY };
-    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo')
-      ? { ...down, upright: practising() && !e.target.closest('.results') && (roadFull || !!e.target.closest('.road, .score-wrap')) } : null;
+    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo') ? { ...down, side: null } : null;
   }, true);
-  // A finger swipes; only the mouse drags the strings.
-  document.addEventListener('pointermove', e => { if (at && e.isPrimary && practising()) e.stopPropagation(); }, true);
+  document.addEventListener('pointermove', e => {
+    if (!at || !e.isPrimary) return;
+    const dx = Math.abs(e.clientX - at.x), dy = Math.abs(e.clientY - at.y);
+    if (at.side == null && Math.max(dx, dy) > 10) at.side = dx > dy;
+    if (at.side !== false) e.stopPropagation(); // a sideways swipe must not drag the strings too
+  }, true);
   document.addEventListener('pointerup', e => {
     const a = at;
     if (!e.isPrimary) return;
     at = null;
-    if (!a || !on()) return;
-    const dx = e.clientX - a.x, dy = e.clientY - a.y, x = Math.abs(dx), y = Math.abs(dy);
-    if (x >= SWIPE_MIN && x >= y) { if (practising()) learnTurn(dx < 0 ? 1 : -1); else learnTurnLine(dx < 0 ? 1 : -1); }
-    else if (a.upright && y >= SWIPE_MIN && y > x) learnSkip(dy < 0 ? 1 : -1, y > Math.max(SWIPE_FAR_MIN, window.innerHeight * SWIPE_FAR));
+    const dx = a ? e.clientX - a.x : 0, d = dx < 0 ? 1 : -1;
+    if (!a || !a.side || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(e.clientY - a.y) || !on()) return;
+    if (practising()) learnTurn(d); else learnTurnLine(d);
   }, true);
   document.addEventListener('pointercancel', () => { at = null; }, true);
   // A click comes after a tap but also after a mouse drag, which is told apart by the distance.
