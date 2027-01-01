@@ -217,6 +217,8 @@ body.learning, body.learning .score-wrap, body.learn-page, body.learn-page .scor
 .learn-parts { display: flex; gap: 4px; }
 .learn-parts button { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--muted); font-size: 12px; }
 .learn-parts button.whole { flex: 1.6; }
+#learn-click { border-color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+#learn-click.off { border-color: var(--line); background: none; color: var(--muted); text-decoration: line-through; }
 .learn-parts .more { align-self: center; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .learn-parts button.now { color: var(--ink); font-weight: 700; }
 .learn-parts i { display: block; height: 6px; margin-top: 3px; border-radius: 3px; background: var(--line); overflow: hidden; }
@@ -314,8 +316,9 @@ table.set td:first-child { width: 40%; }
   .road-full { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-template-rows: auto auto minmax(0, 1fr); column-gap: 8px; row-gap: 2px; overscroll-behavior: none;
     padding-top: calc(4px + env(safe-area-inset-top, 0px)); }
   .road-full > .row { grid-area: 1 / 1 / 2 / 6; flex-wrap: nowrap; gap: 6px; }
-  .road-full > .learn-progress { grid-area: 1 / 3 / 2 / 6; align-self: center; margin: 0; }
-  .road-full:has(> .learn-progress) > .row { grid-column: 1 / 3; }
+  .road-full > .learn-progress { grid-area: 1 / 4 / 2 / 7; align-self: center; margin: 0; }
+  .road-full:has(> .learn-progress) > .row { grid-column: 1 / 4; }
+  .road-full:has(> .learn-progress) > .road-play { grid-column: 7 / 13; }
   .road-full > .road-play { grid-area: 1 / 6 / 2 / 13; flex-wrap: nowrap; gap: 6px; }
   .road-full > .status { grid-area: 2 / 1 / 3 / 13; margin: 0; min-height: 20px; font-size: 14px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .road-full > .road { grid-area: 3 / 1 / 4 / 7; width: 100%; height: 100%; }
@@ -332,6 +335,7 @@ table.set td:first-child { width: 40%; }
   .road-full .road-play .scrub { flex: 1 1 0; order: 0; gap: 2px; }
   .road-full .road-play > button { flex: none; }
   .road-full .scrub input { min-width: 0; }
+  .road-full:has(> .learn-progress) .scrub button { display: none; } /* swiping does it */
 }
 </style>
 </head>
@@ -1004,14 +1008,16 @@ const Sound = {
   /** Sets a volume (metroVol or synthVol), with a sample of it unless something is playing. */
   volume(key, v, sample) {
     settings[key] = v;
-    if (key === 'metroVol' && this.clicks) this.clicks.gain.value = v;
+    if (this.clicks) { this.clicks.gain.value = this.clickLevel(); this.countIn.gain.value = settings.metroVol; }
     if (!sample) return;
     Store.save();
     const t = performance.now() + 60;
     if (D && D.running) return;
-    if (key === 'metroVol') [0, 1, 2].forEach(k => this.click(t + k * 350, !k)); else this.phrase([{ freq: settings.a4, durSec: 0.7 }], t);
+    if (key === 'metroVol') [0, 1, 2].forEach(k => this.click(t + k * 350, !k, true)); else this.phrase([{ freq: settings.a4, durSec: 0.7 }], t);
   },
-  click(tPerf, accent) {
+  /** Learn can silence the clicks, but not the count-in: that is how you know when to begin. */
+  clickLevel: () => (D && D.learn && settings.learnClick === false ? 0 : settings.metroVol),
+  click(tPerf, accent, countIn) {
     const c = this.ctx(), t = this.at(tPerf);
     const o = c.createOscillator(), g = c.createGain();
     // High, as phone speakers hardly play low tones; Mic.soften keeps it out of the pitch detector.
@@ -1019,9 +1025,10 @@ const Sound = {
     g.gain.setValueAtTime(accent ? 1 : 0.65, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.035);
     // One shared volume: all clicks of a run are set at its start, and this still changes them.
-    if (!this.clicks) { this.clicks = c.createGain(); this.clicks.connect(c.destination); }
-    this.clicks.gain.value = settings.metroVol;
-    o.connect(g).connect(this.clicks);
+    if (!this.clicks) for (const k of ['clicks', 'countIn']) { this[k] = c.createGain(); this[k].connect(c.destination); }
+    this.clicks.gain.value = this.clickLevel();
+    this.countIn.gain.value = settings.metroVol;
+    o.connect(g).connect(countIn ? this.countIn : this.clicks);
     o.start(t); o.stop(t + 0.04);
     this.nodes.push(o);
   },
@@ -1845,11 +1852,12 @@ async function startTimeline(demo) {
   D.t0 = performance.now() + 400 - first * mpb;
   D.playT = D.t0 + from * mpb;
   D.endT = D.t0 + beat * mpb + 200;
-  for (let b = Math.ceil(first); b < Math.ceil(beat); b++) Sound.click(D.t0 + b * mpb, mod(b, barBeats) === 0);
+  for (let b = Math.ceil(first); b < Math.ceil(beat); b++) Sound.click(D.t0 + b * mpb, mod(b, barBeats) === 0, !demo && b < from);
   if (demo) Sound.playNotes(D.notes.slice(at), D.slurs.filter(x => x.start >= at).map(x => ({ start: x.start - at, stop: x.stop - at })), D.bpm, D.playT);
   D.acc = D.notes.map(() => ({ green: 0, close: 0 }));
   D.done = D.notes.map((n, i) => n.isRest || i < at);
   D.running = D.last = demo ? 'demo' : 'tempo';
+  if (D.learn) { D.learn.onsets = []; D.learn.cand = null; }
   Mic.soften(!demo);
   Scoring.active = !demo;
   D.cursor = -1;
@@ -2225,7 +2233,7 @@ const roadCanvas = () => h('canvas', { class: 'road', id: 'road', role: 'img', '
   ...(roadFull || practiceView() === 'road' ? { 'data-halo': '' } : {}),
   title: 'Drag to move through the piece', onpointerdown: e => Road.grab(e), onpointermove: e => Road.drag(e), onpointerup: e => Road.drop(e), onpointercancel: e => Road.drop(e) });
 
-const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: 'Click a note to go there', onclick: e => { const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span')));
+const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: D && D.learn ? 'Click to play or pause; click a note to play from there' : 'Click a note to go there', onclick: e => { if (D.learn) return; const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span')));
 
 function roadFullView() {
   const notes = settings.practiceView === 'both';
@@ -6241,10 +6249,10 @@ const LEARN_PART = [
   { view: 'score', mode: 'tempo', k: 0.6, name: 'Notes only', goal: 'Play from the notes', how: 'The finger numbers are gone. Same slow tempo.' },
 ];
 const LEARN_WHOLE = [
-  { view: 'score', mode: 'wait', k: 1, name: 'Put together', goal: 'Put the parts together', how: 'The whole piece from the notes. It waits for you, so take your time.' },
+  { view: 'score', mode: 'wait', k: 1, name: 'Put together', goal: 'Put the parts together', how: 'It waits for you, so take your time.' },
   { view: 'score', mode: 'tempo', k: 0.6, name: 'In time', goal: 'The whole piece in time', how: 'Play along with the clicks, slowly.' },
   { view: 'score', mode: 'tempo', k: 0.8, name: 'Faster', goal: 'A little faster', how: 'The same, closer to the real tempo.' },
-  { view: 'score', mode: 'tempo', k: 1, name: 'Full tempo', goal: 'Full tempo', how: 'The whole piece, from the notes, as it should sound.' },
+  { view: 'score', mode: 'tempo', k: 1, name: 'Full tempo', goal: 'Full tempo', how: 'The whole piece, as it should sound.' },
 ];
 
 /** The practice view in use: Learn picks its own, without changing the practice page's setting. */
@@ -6300,7 +6308,13 @@ function learnRecord(key, piece) {
   return all[key];
 }
 const learnSteps = part => (part < D.learn.parts.length ? LEARN_PART : LEARN_WHOLE);
-const learnTask = () => D.learn.custom || learnSteps(D.learn.part)[D.learn.step];
+function learnTask() {
+  const L = D.learn, step = L.custom || learnSteps(L.part)[L.step];
+  return learnWhole() && !L.custom && L.rec.view ? { ...step, view: L.rec.view } : step;
+}
+const learnWhole = () => D.learn.part === D.learn.parts.length;
+/** The whole piece can be followed on the strings or in the notes, at any step and while it plays. */
+function learnShow(view) { D.learn.rec.view = view; Store.save(); D.lastLine = -1; renderView(); }
 
 function learnOpen(trackId, idx) {
   stopRun();
@@ -6365,7 +6379,7 @@ function learnBack() {
 }
 
 /* ---------- Swiping: left goes on, right goes back ---------- */
-const SWIPE_MIN = 50, LEARN_READY_MS = 3000;
+const SWIPE_MIN = 50, SWIPE_FAR = 0.45, LEARN_READY_MS = 3000;
 /** One step on or back, across the parts. From a single bar or a free choice, back means back to the step. */
 function learnTurn(d) {
   const L = D.learn, goOn = Mic.on && D.running !== 'demo', off = L.focus || L.custom;
@@ -6391,17 +6405,56 @@ function learnTurnLine(d) {
   window.scrollTo(0, 0);
 }
 function learnUnsave() { LEARN.title = document.getElementById('learn-title').value; LEARN.stage = 'check'; renderView(); }
+/** Moving in the music: on a bar, back to the start of this bar (again: the one before), or to the start of it all. */
+function learnSkip(d, far) {
+  const listening = D.running === 'demo', was = D.running;
+  if (d < 0 && far && !listening) {
+    D.at = 0;
+    stopRun();
+    D.finished = null;
+    resetRun();
+    renderView();
+  } else if (d < 0 && far) { scrubTo(0); scrubEnd(); } else scrubBars(d);
+  toast(far && d < 0 ? 'From the start' : `Bar ${D.from + barIndexOf(D.running === 'wait' ? D.i : D.at || 0)}`, 900);
+  if (Mic.on && !D.running && !D.finished && (was !== 'demo' && was !== 'tempo' || far && !listening)) practise();
+}
+/** The metronome on or off, also while it plays. */
+function learnClicks() {
+  settings.learnClick = settings.learnClick === false;
+  Sound.volume('metroVol', settings.metroVol);
+  Store.save();
+  const b = document.getElementById('learn-click');
+  if (b) { b.classList.toggle('off', !settings.learnClick); b.setAttribute('aria-pressed', String(settings.learnClick)); }
+}
+/** The note under the finger, if it is really on one. */
+function learnNoteAt(e) {
+  if (!e.target.closest('.score-wrap')) return -1;
+  const i = noteAtPointer(e);
+  if (i < 0 || D.notes[i].isRest) return -1;
+  const wrap = document.getElementById('score'), x = D.layout.vexNotes[i].getAbsoluteX() * (D.layout.scale || 1) - wrap.scrollLeft + wrap.getBoundingClientRect().left;
+  return Math.abs(e.clientX - x) <= 24 ? i : -1;
+}
+/** A tap always changes between playing and pausing. On a note, it also says where to play from. */
+function learnPress(e) {
+  if (D.running) return pauseRun();
+  const i = learnNoteAt(e), listening = D.paused === 'demo';
+  if (i < 0 && D.finished) return D.finished.next ? learnNext() : restartRun();
+  if (i >= 0) { scrubTo(i); scrubEnd(); }
+  if (listening) startTimeline(true); else practise();
+}
 /**
  * Listens on the whole page, so a swipe works wherever the hand lands. Slow and slanted swipes
  * count: the other hand holds a violin. A drag that starts sideways never moves the 3D strings.
- * The top half of the screen is for steps alone: there no drag moves the strings.
+ * The top half of the screen changes the step, the bottom half moves in the music.
  */
 function learnSwipes() {
-  let at = null;
-  const on = () => (currentView === 'drill' && D && D.learn) || (currentView === 'learn' && (LEARN.stage === 'check' || LEARN.stage === 'save'));
+  let at = null, down = null;
+  const practising = () => currentView === 'drill' && D && D.learn;
+  const on = () => practising() || (currentView === 'learn' && (LEARN.stage === 'check' || LEARN.stage === 'save'));
   document.addEventListener('pointerdown', e => {
-    if (!e.isPrimary) { at = null; return; } // two fingers: zooming
-    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo') ? { x: e.clientX, y: e.clientY, side: null, top: currentView === 'drill' && e.clientY < window.innerHeight / 2 } : null;
+    if (!e.isPrimary) { at = down = null; return; } // two fingers: zooming
+    down = { x: e.clientX, y: e.clientY };
+    at = e.pointerType !== 'mouse' && on() && !e.target.closest('input, select, .learn-photo') ? { ...down, side: null, top: practising() && e.clientY < window.innerHeight / 2 } : null;
   }, true);
   document.addEventListener('pointermove', e => {
     if (!at || !e.isPrimary) return;
@@ -6413,11 +6466,20 @@ function learnSwipes() {
     const a = at;
     if (!e.isPrimary) return;
     at = null;
-    const dx = a ? e.clientX - a.x : 0;
+    const dx = a ? e.clientX - a.x : 0, d = dx < 0 ? 1 : -1;
     if (!a || !(a.side || a.top) || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(e.clientY - a.y) * (a.top ? 0.5 : 1) || !on()) return;
-    if (currentView === 'drill') learnTurn(dx < 0 ? 1 : -1); else learnTurnLine(dx < 0 ? 1 : -1);
+    if (!practising()) learnTurnLine(d);
+    else if (a.top) learnTurn(d);
+    else learnSkip(d, Math.abs(dx) > window.innerWidth * SWIPE_FAR);
   }, true);
   document.addEventListener('pointercancel', () => { at = null; }, true);
+  // A click comes after a tap but also after a mouse drag, which is told apart by the distance.
+  document.addEventListener('click', e => {
+    const p = down;
+    down = null;
+    if (!p || !practising() || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10 || e.target.closest('button, input, select, label, a')) return;
+    if (roadFull || e.target.closest('.road, .score-wrap, .status, .results')) learnPress(e);
+  });
 }
 
 /** What comes after a run. One bar needs two good runs, then it's back to the part. */
@@ -6547,6 +6609,10 @@ function learnTiming(dt, now) {
 function learnChooser() {
   const L = D.learn, t = learnTask(), close = to => { L.choosing = false; learnGo(to); };
   const pick = (view, mode) => {
+    if (learnWhole()) {
+      L.rec.view = view;
+      return learnGo({ step: mode === t.mode && !L.custom ? L.step : LEARN_WHOLE.findIndex(s => s.mode === mode), focus: L.focus });
+    }
     const i = learnSteps(L.part).findIndex(s => s.view === view && s.mode === mode);
     learnGo(i >= 0 ? { step: i, focus: L.focus } : { focus: L.focus, custom: { view, mode, k: mode === 'tempo' ? 0.6 : 1, goal: mode === 'tempo' ? 'Timing' : 'Pitch', how: mode === 'tempo' ? 'Only when you start each note counts.' : 'The music waits until each note is in tune.' } });
   };
@@ -6596,7 +6662,7 @@ function learnProgress() {
 
 function learnResult(r) {
   const how = r.mode === 'tempo' ? 'on time' : 'in tune first time', L = D.learn;
-  const title = !r.plan ? 'You can play the whole piece from the notes!' : r.partial ? 'Done' : r.pass ? 'Well done' : 'Not yet';
+  const title = !r.plan ? learnTask().view === 'score' ? 'You can play the whole piece from the notes!' : 'You can play the whole piece!' : r.partial ? 'Done' : r.pass ? 'Well done' : 'Not yet';
   return h('div', { class: 'card results ' + (r.pass ? 'pass' : 'fail') },
     h('div', { class: 'big' }, title),
     h('p', {}, `${r.clean} of ${r.total} notes ${how}. `, r.tip ? r.tip.text : ''),
@@ -6615,6 +6681,7 @@ function learnView() {
     h('div', { class: 'row' },
       full ? h('button', { onclick: () => setRoadFull(false), 'aria-label': 'Leave fullscreen' }, '✕') : h('button', { class: 'ghost', onclick: () => go('learn') }, '← Pieces'),
       h('span', { class: 'muted small where' }, full ? where : D.level.name), h('span', { class: 'spacer' }),
+      whole && !L.custom ? h('button', { title: t.view === 'score' ? 'Show the 3D strings' : 'Show the notes', onclick: () => learnShow(t.view === 'score' ? 'road' : 'score') }, t.view === 'score' ? '3D' : '♫', t.view === 'score' ? null : h('span', { class: 'word' }, ' Notes')) : null,
       full ? null : h('button', { class: L.choosing ? 'on' : 'ghost', 'aria-expanded': String(L.choosing), onclick: () => { L.choosing = !L.choosing; renderView(); } }, 'Choose'),
       h('button', { class: 'ghost', title: 'Correct a wrong note, starting at the one you are on', 'aria-label': 'Fix notes', onclick: learnFix }, '✎', h('span', { class: 'word' }, ' Fix notes')),
       full ? null : h('button', { class: 'ghost', title: 'Fullscreen (keyboard: F)', 'aria-label': 'Fullscreen', onclick: () => setRoadFull(true) }, '⛶')),
@@ -6623,7 +6690,9 @@ function learnView() {
     L.choosing && !full ? learnChooser() : null,
     D.finished && !D.running ? learnResult(D.finished) : null,
     h('div', { class: 'status', id: 'status' }),
-    h('div', { class: 'road-play' }, listenButton(), startButton(), scrubBar()),
+    h('div', { class: 'road-play' }, listenButton(), startButton(),
+      t.mode === 'tempo' ? h('button', { id: 'learn-click', class: settings.learnClick === false ? 'off' : '', 'aria-pressed': String(settings.learnClick !== false), 'aria-label': 'Metronome', title: 'Metronome on or off (keyboard: M). The count-in always sounds.', onclick: learnClicks }, '♩') : null,
+      scrubBar()),
     t.view === 'score' ? null : roadCanvas(),
     t.view === 'road' ? null : scoreBox());
 }
@@ -7102,6 +7171,7 @@ function onKeyDown(e) {
   } else if (k === 'f' && (roadFull || D.learn || settings.practiceView !== 'score')) setRoadFull(!roadFull);
   else if (k === 'escape' && roadFull) setRoadFull(false);
   else if (k === 'n' && roadFull && !D.learn) toggleFullNotes();
+  else if (k === 'm' && D.learn && D.mode === 'tempo') learnClicks();
   else if (k === 's') practise();
   else if (k === 'l') listen();
   else if (k === 'r') restartRun();
