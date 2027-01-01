@@ -201,6 +201,64 @@ details.debug canvas { width: 100%; height: 60px; display: block; border-radius:
 .complete.card { animation: cardPop .4s cubic-bezier(.34,1.56,.64,1); }
 @keyframes cardPop { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: scale(1); } }
 
+/* Learn */
+.learn { max-width: 1000px; margin: 0 auto; }
+.learn-goal { margin: 10px 0 12px; }
+.learn-goal h2 { font-size: 26px; margin: 2px 0 4px; }
+.learn-progress { margin: 8px 0; }
+.learn-parts { display: flex; gap: 4px; }
+.learn-parts button { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--muted); font-size: 12px; }
+.learn-parts button.whole { flex: 1.6; }
+.learn-parts button.now { color: var(--ink); font-weight: 700; }
+.learn-parts i { display: block; height: 6px; margin-top: 3px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.learn-parts .now i { outline: 2px solid var(--accent); outline-offset: 1px; }
+.learn-parts b { display: block; height: 100%; background: var(--ok); }
+.learn-trail { display: flex; list-style: none; margin: 10px 0 0; padding: 0; }
+.learn-trail li { flex: 1; min-width: 0; }
+.learn-trail li > * { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 4px; border: 0; background: none; color: var(--muted); text-align: left; font-size: 14px; }
+.learn-trail i { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line); display: flex; align-items: center; justify-content: center; font-style: normal; font-size: 12px; font-weight: 700; }
+.learn-trail .done i { border-color: var(--ok); color: var(--ok); }
+.learn-trail .now > * { color: var(--ink); font-weight: 700; }
+.learn-trail .now i { border-color: var(--accent); background: var(--accent); color: #fff; }
+@media (max-width: 640px) { .learn-trail li { flex: 0 0 auto; } .learn-trail li.now { flex: 1; } .learn-trail li:not(.now) span { display: none; } }
+.road-full .learn-progress { margin: 2px 0; }
+.road-full .learn-trail { display: none; }
+.learn-bad { color: var(--warn); }
+.learn .road, .learn .score-wrap { margin-top: 10px; }
+.learn-choose > .row + .row { margin-top: 12px; }
+.learn-photo { overflow-x: auto; border-radius: 10px; background: #fff; }
+.learn-photo canvas { display: block; width: 100%; min-width: 640px; }
+.learn-tools { margin-top: 10px; }
+.learn-tools button { min-height: 38px; }
+.learn-foot { margin-top: 14px; }
+/* Timing is judged alone, so the tuning meter would only distract. */
+body.learning #dock .hud, body.learn-timing #dock { display: none; }
+@media (max-width: 640px), (max-height: 480px) {
+  /* The music gets the screen: no header while practising, one row of menu elsewhere in Learn. */
+  body.learning header.top { display: none; }
+  body.learning main { padding: calc(4px + env(safe-area-inset-top, 0px)) calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px)); }
+  body.learn-page header.top nav { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+  body.learn-page header.top nav button { flex: none; }
+  body.learn-page header.top .brand, body.learn-page header.top .chips { display: none; }
+  body.learn-page main { padding: 10px; }
+  .learn button, .learn select, .learn input[type=text] { min-height: 44px; }
+  .learn select, .learn input[type=text] { font-size: 16px; } /* smaller makes iPhones zoom in */
+  .learn .learn-parts button { min-height: 32px; }
+  .learn .learn-trail li > button { min-height: 40px; }
+  .learn-goal h2 { font-size: 21px; }
+  .learn-goal { margin: 6px 0; }
+  .learn .status { margin: 4px 0; font-size: 15px; }
+  .learn.playing .scrub { display: none; }
+  .learn .results { padding: 10px 12px; margin-bottom: 8px; }
+  .learn .results .big { font-size: 21px; }
+  .learn .results p { margin: 4px 0 8px; }
+  /* Corrections stay under the thumb while the music scrolls. */
+  .learn-tools { position: sticky; bottom: 0; z-index: 3; gap: 6px; padding: 8px 0 calc(8px + env(safe-area-inset-bottom, 0px)); background: var(--bg); }
+  .learn-tools button { min-width: 44px; padding: 6px 10px; }
+  .learn-tools .sep { display: none; }
+}
+.road-full.learn-score .score-wrap { flex: 1 1 0; min-height: 0; max-height: none !important; }
+
 /* Editor */
 .ed-meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .ed-meta label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
@@ -253,6 +311,7 @@ table.set td:first-child { width: 40%; }
   <span class="brand">🎻 Daniel's violin trainer</span>
   <nav>
     <button class="ghost" data-nav="home">Home</button>
+    <button class="ghost" data-nav="learn">Learn</button>
     <button class="ghost" data-nav="tuner">Tuner</button>
     <button class="ghost" data-nav="strings">Tune strings</button>
     <button class="ghost" data-nav="record">Record</button>
@@ -1534,6 +1593,7 @@ function renderScore(wrap, host, o) {
 function fitScoreHeight(wrap) {
   // In fullscreen the strings get most of the height; the current line is always scrolled into view.
   if (roadFull) { wrap.style.maxHeight = Math.round(clamp(window.innerHeight * 0.34, 105, 320)) + 'px'; return; }
+  if (D && D.learn && practiceView() === 'both') { wrap.style.maxHeight = learnStaff() + 'px'; return; }
   const top = wrap.getBoundingClientRect().top + window.scrollY;
   const dock = document.getElementById('dock');
   const dockH = dock.hidden ? 0 : dock.offsetHeight;
@@ -1827,6 +1887,7 @@ function restartRun() {
 }
 
 function finishRun() {
+  if (D.learn) return learnFinish();
   const mode = D.running;
   cancelAnimationFrame(D.raf);
   D.running = null;
@@ -2090,7 +2151,7 @@ function setRoadFull(on) {
 function fullscreenChanged() { if (roadFull && !fullElement()) setRoadFull(false); }
 
 const roadCanvas = () => h('canvas', { class: 'road', id: 'road', role: 'img', 'aria-label': 'The four strings G, D, A and E, with the coming notes as finger numbers',
-  ...(roadFull || settings.practiceView === 'road' ? { 'data-halo': '' } : {}),
+  ...(roadFull || practiceView() === 'road' ? { 'data-halo': '' } : {}),
   title: 'Drag to move through the piece', onpointerdown: e => Road.grab(e), onpointermove: e => Road.drag(e), onpointerup: e => Road.drop(e), onpointercancel: e => Road.drop(e) });
 
 const scoreBox = () => h('div', { class: 'score-wrap jump', id: 'score', 'data-halo': '', title: 'Click a note to go there', onclick: e => { const i = noteAtPointer(e); if (i >= 0) { scrubTo(i); scrubEnd(); } } }, h('div', { class: 'host' }), h('div', { class: 'pitch-line', id: 'pitch-line' }, h('span')));
@@ -2202,7 +2263,7 @@ const Road = {
     if (roadFull) c.style.height = '';
     const dock = document.getElementById('dock');
     const room = window.innerHeight - (c.getBoundingClientRect().top + window.scrollY) - (dock.hidden ? 0 : dock.offsetHeight) - 16;
-    const hh = roadFull ? Math.max(120, c.clientHeight) : Math.round(settings.practiceView === 'both' ? clamp(room * 0.55, 230, 460) : clamp(room, 300, 680));
+    const hh = roadFull ? Math.max(120, c.clientHeight) : D && D.learn ? learnRoad(room) : Math.round(settings.practiceView === 'both' ? clamp(room * 0.55, 230, 460) : clamp(room, 300, 680));
     if (!roadFull) c.style.height = hh + 'px';
     const k = Math.min(2, window.devicePixelRatio || 1);
     this.w = c.clientWidth; this.h = hh;
@@ -6095,8 +6156,721 @@ function scanView() {
 }
 
 /* =========================================================================
+   Learn: one piece, one thing at a time. Choose it (or read it from a picture and check it line by
+   line), save it, then work through short parts: 3D strings, 3D with the notes, the notes alone.
+   Pitch and timing are never judged together, and each step changes one thing from the one before.
+   Practice runs on the same engine as the practice page: D.learn marks a piece opened here.
+   ========================================================================= */
+const LEARN = { stage: 'pick', files: [], pages: [], piece: null, unsure: null, line: 0, sel: -1, undo: [], entryId: null, title: '', error: null, progress: '', job: 0, playing: null, layout: null, back: null, kept: null };
+const LEARN_PASS = 0.75, LEARN_NEXT_MS = 6000;
+const LEARN_PART = [
+  { view: 'road', mode: 'wait', k: 1, name: 'Find the notes', goal: 'Find the notes', how: 'Play the finger numbers. The music waits until each note is in tune. Rhythm does not count yet.' },
+  { view: 'both', mode: 'wait', k: 1, name: 'See the notes', goal: 'See the notes you play', how: 'The same again, with the written music below. Look at it as often as you can.' },
+  { view: 'both', mode: 'tempo', k: 0.6, name: 'Add rhythm', goal: 'Add the rhythm', how: 'Play along with the clicks, slowly. Only when you start each note counts.' },
+  { view: 'score', mode: 'tempo', k: 0.6, name: 'Notes only', goal: 'Play from the notes', how: 'The finger numbers are gone. Same slow tempo.' },
+];
+const LEARN_WHOLE = [
+  { view: 'score', mode: 'wait', k: 1, name: 'Put together', goal: 'Put the parts together', how: 'The whole piece from the notes. It waits for you, so take your time.' },
+  { view: 'score', mode: 'tempo', k: 0.6, name: 'In time', goal: 'The whole piece in time', how: 'Play along with the clicks, slowly.' },
+  { view: 'score', mode: 'tempo', k: 0.8, name: 'Faster', goal: 'A little faster', how: 'The same, closer to the real tempo.' },
+  { view: 'score', mode: 'tempo', k: 1, name: 'Full tempo', goal: 'Full tempo', how: 'The whole piece, from the notes, as it should sound.' },
+];
+
+/** The practice view in use: Learn picks its own, without changing the practice page's setting. */
+const practiceView = () => (D && D.learn ? learnTask().view : settings.practiceView);
+
+/** Height of the staves below the 3D strings: a line or two, so that both fit on a phone without scrolling. */
+const learnStaff = () => Math.round(clamp(window.innerHeight * 0.2, 112, 260));
+/** Height of the 3D strings in what is left of the window. */
+const learnRoad = room => Math.round(practiceView() === 'both' ? clamp(room - learnStaff() - 12, 140, 460) : clamp(room, 200, 680));
+/** Draws the page again without losing the place: an emptied page would jump to the top. */
+function learnRedraw() { const y = window.scrollY; renderView(); window.scrollTo(0, y); }
+
+/* ---------- Cutting a piece into parts ---------- */
+/**
+ * Bars [from, to] of each part. About four bars and twenty notes long, ending on a long note or a
+ * rest where there is one, and never inside a slur if that can be helped.
+ */
+function learnParts(piece) {
+  const bars = barsOf(piece.notes, piece.measureLengths, barBeatsOf(piece)), n = bars.length;
+  const count = bars.map(b => b.notes.filter(x => !x.isRest).length);
+  const endCost = i => { // ending a part after bar i
+    if (i === n - 1) return 0;
+    const last = bars[i].notes[bars[i].notes.length - 1], next = bars[i + 1].start;
+    return ((piece.slurs || []).some(s => s.start < next && s.stop >= next) ? 6 : 0) - (last.isRest || noteBeats(last) >= 2 ? 2 : noteBeats(last) >= 1 ? 0 : -1);
+  };
+  const best = [0], from = [0];
+  for (let e = 1; e <= n; e++) {
+    best[e] = Infinity;
+    for (let s = Math.max(0, e - 8); s < e; s++) {
+      const len = e - s, notes = count.slice(s, e).reduce((a, b) => a + b, 0);
+      const c = best[s] + 3 + Math.abs(len - 4) + Math.max(0, notes - 20) * 0.5 + (notes < 5 ? 4 : 0) + endCost(e - 1);
+      if (c < best[e]) { best[e] = c; from[e] = s; }
+    }
+  }
+  const out = [];
+  for (let e = n; e > 0; e = from[e]) out.unshift([from[e] + 1, e]);
+  return out;
+}
+
+/* ---------- Practising ---------- */
+/**
+ * What was learned of a piece so far: its parts, the steps done of each (the whole piece last), and
+ * where to go on. A corrected note keeps all of it. Other bars mean new parts; the ones with the
+ * same bars keep their ticks.
+ */
+function learnRecord(key, piece) {
+  const all = Store.data.learn = Store.data.learn || {}, old = all[key], bars = barsOf(piece.notes, piece.measureLengths, barBeatsOf(piece)).length;
+  if (old && old.bars === bars) return old;
+  const parts = learnParts(piece), was = range => (old ? old.parts.findIndex(q => q.join() === range.join()) : -1);
+  all[key] = { bars, parts, done: [...parts.map(q => (was(q) < 0 ? 0 : old.done[was(q)])), 0], part: 0, step: 0 };
+  const part = parts.findIndex((_, k) => all[key].done[k] < LEARN_PART.length);
+  all[key].part = part < 0 ? parts.length : part;
+  return all[key];
+}
+const learnSteps = part => (part < D.learn.parts.length ? LEARN_PART : LEARN_WHOLE);
+const learnTask = () => D.learn.custom || learnSteps(D.learn.part)[D.learn.step];
+
+function learnOpen(trackId, idx) {
+  stopRun();
+  learnSilence();
+  const track = TRACK_BY_ID[trackId], level = track && track.levels[idx];
+  if (!level) return go('learn');
+  let piece;
+  try { piece = levelScore(level); } catch (e) { toast(`Couldn't open "${level.name}": ${e.message}`, 5000); return go('learn'); }
+  if (!piece.notes.some(n => !n.isRest)) { toast('That piece has no notes to practise.'); return go('learn'); }
+  const key = levelKey(trackId, level), rec = learnRecord(key, piece), parts = rec.parts;
+  const nBars = barsOf(piece.notes, piece.measureLengths, barBeatsOf(piece)).length;
+  D = { track, level, idx, key, piece, nBars, mode: 'wait', bpm: 80, from: 1, to: nBars, finished: null,
+    learn: { parts, rec, part: 0, step: 0, focus: null, wins: 0, custom: null, ease: 1, repeat: false, choosing: false, base: clamp(piece.bpm || 80, 40, 160) } };
+  session = null;
+  currentView = 'drill';
+  Live.handler = learnHandler;
+  Live.onStop = () => { if (D && D.running && D.running !== 'demo') { stopRun(); resetRun(); renderView(); } else renderDock(); };
+  const part = clamp(rec.part || 0, 0, parts.length);
+  learnGo({ part, step: clamp(rec.step || 0, 0, learnSteps(part).length - 1) });
+  window.scrollTo(0, 0);
+}
+
+/** Goes to a part, a step of it, one bar of it (focus), or a free choice of view and mode (custom). */
+function learnGo(to) {
+  const L = D.learn;
+  if (to.part != null && to.part !== L.part) Object.assign(L, { step: 0, ease: 1 });
+  if (to.step != null && to.step !== L.step) L.ease = 1;
+  Object.assign(L, { focus: null, custom: null, wins: 0 }, to);
+  L.rec.part = L.part; L.rec.step = L.step;
+  const t = learnTask(), whole = [1, D.nBars];
+  [D.from, D.to] = L.focus ? [L.focus, L.focus] : L.parts[L.part] || whole;
+  D.mode = t.mode;
+  if (D.last && D.last !== 'demo') D.last = t.mode; // Space goes on practising, not listening
+  D.bpm = Math.round(clamp(L.base * t.k * L.ease, 30, 160));
+  L.cents = {}; L.onsets = []; L.cand = null;
+  newSection();
+}
+function learnNext() {
+  const r = D.finished;
+  if (!r || !r.next) return;
+  learnGo(r.next);
+  practise();
+}
+
+/** Something in the notes is wrong: correct it at the note in hand, then come back to this step. */
+function learnFix() {
+  const { track, level, piece } = D, i = D.from === 1 && !D.notes.length ? 0 : barsOf(piece.notes, piece.measureLengths, barBeatsOf(piece))[D.from - 1].start + herePos();
+  const kept = LEARN.kept && LEARN.kept.id === level.id ? LEARN.kept : null;
+  // The pictures still in memory, as long as the notes are the ones they were matched with.
+  const fits = kept && kept.src.length === piece.notes.length;
+  Object.assign(LEARN, { files: kept ? kept.files : [], pages: fits ? kept.pages : [] });
+  learnCheck(fits ? { ...piece, notes: piece.notes.map((n, k) => ({ ...n, src: kept.src[k] })) } : piece, new Set(), level.name, level.mine ? level.id : null);
+  Object.assign(LEARN, { back: { trackId: track.id, id: level.id }, sel: i });
+  LEARN.line = Math.max(0, learnLines().findIndex(([a, b]) => i >= learnBarStart(a) && i < learnBarStart(b)));
+  go('learn');
+}
+function learnBack() {
+  const b = LEARN.back, idx = TRACK_BY_ID[b.trackId].levels.findIndex(l => l.id === b.id);
+  learnSilence();
+  Object.assign(LEARN, { stage: 'pick', back: null, piece: null, undo: [] });
+  learnOpen(b.trackId, idx);
+}
+
+/** What comes after a run. One bar needs two good runs, then it's back to the part. */
+function learnPlan(pass, hard) {
+  const L = D.learn, t = learnTask(), slower = { ease: Math.max(0.4, L.ease * 0.85) };
+  const here = { part: L.part, step: L.step, custom: L.custom };
+  if (L.repeat) return { to: { ...here, focus: L.focus }, label: 'Again' };
+  if (L.focus) {
+    if (!pass) return { to: { ...here, focus: L.focus, ...(t.mode === 'tempo' ? slower : {}) }, label: t.mode === 'tempo' ? 'Again, slower' : 'Again' };
+    return L.wins + 1 >= 2 ? { to: here, label: 'Back to the part' } : { to: { ...here, focus: L.focus, wins: L.wins + 1 }, label: 'Once more' };
+  }
+  if (!pass) {
+    if (hard && D.to > D.from) return { to: { ...here, focus: hard }, label: `Only bar ${hard}` };
+    return t.mode === 'tempo' ? { to: { ...here, ...slower }, label: 'Again, slower' } : { to: here, label: 'Again' };
+  }
+  if (t.mode === 'tempo' && L.ease < 1) return { to: { ...here, ease: Math.min(1, L.ease / 0.85) }, label: 'A bit faster' };
+  if (L.custom) return { to: { part: L.part, step: L.step }, label: 'Back to the steps' };
+  if (L.step + 1 < learnSteps(L.part).length) return { to: { part: L.part, step: L.step + 1 }, label: 'Next step' };
+  if (L.part < L.parts.length) return { to: { part: L.part + 1, step: 0 }, label: L.part + 1 < L.parts.length ? 'Next part' : 'The whole piece' };
+  return null;
+}
+
+/** Called by finishRun for a piece opened in Learn. */
+function learnFinish() {
+  const L = D.learn, mode = D.running;
+  cancelAnimationFrame(D.raf);
+  D.running = null;
+  Scoring.active = false;
+  hideLine();
+  if (mode === 'tempo') {
+    // Notes heard just after their time was over still count; the clock had already marked them.
+    D.clean = D.retry = D.missed = 0;
+    D.notes.forEach((n, j) => { if (n.isRest || j < D.at) return; const s = learnGrade(L.onsets[j]); D.states[j] = s; D[s]++; });
+  }
+  const total = D.clean + D.retry + D.missed || 1, acc = (D.clean + 0.5 * D.retry) / total, pass = acc >= LEARN_PASS;
+  const perBar = {};
+  let worst = 0, hard = 0, errors = 0;
+  D.states.forEach((s, i) => {
+    if (s !== 'retry' && s !== 'missed') return;
+    const b = D.from + barIndexOf(i), c = perBar[b] = (perBar[b] || 0) + (s === 'missed' ? 1 : 0.5);
+    errors += s === 'missed' ? 1 : 0.5;
+    if (c > worst) { worst = c; hard = b; }
+  });
+  // One hard bar is worth singling out only if the rest went fairly well.
+  if (worst < 1 || worst < errors * 0.34 || acc < 0.5) hard = 0;
+  const partial = D.skipped;
+  const plan = partial ? { to: { part: L.part, step: L.step, custom: L.custom, focus: L.focus }, label: 'From the start' } : learnPlan(pass, hard);
+  if (pass && !partial && !L.focus && !L.custom && L.ease >= 1) L.rec.done[L.part] = Math.max(L.rec.done[L.part] || 0, L.step + 1);
+  D.finished = { mode, acc, pass, partial, clean: D.clean, total, tip: learnTip(mode, hard), plan, next: plan && plan.to };
+  D.at = 0;
+  Store.day().exercises++;
+  Store.save();
+  // Both hands are on the violin: go on without a click while the microphone listens.
+  if (plan && Mic.on) D.listenTimer = setTimeout(() => { if (D && D.finished && !D.running) learnNext(); }, LEARN_NEXT_MS);
+  renderView();
+}
+
+/** The one thing most worth knowing after a run: { text, fix } or null. */
+function learnTip(mode, hard) {
+  const L = D.learn;
+  if (mode === 'tempo') {
+    const offs = L.onsets.filter(x => x != null).sort((a, b) => a - b), mid = offs[offs.length >> 1];
+    if (offs.length >= 4 && Math.abs(mid) > 60) {
+      const spread = offs.map(x => Math.abs(x - mid)).sort((a, b) => a - b)[offs.length >> 1];
+      const way = mid > 0 ? 'late' : 'early';
+      if (spread < 50) return { text: `You were evenly ${Math.round(Math.abs(mid))} ms ${way}. If it sounded together to you, the delay is in your device.`, lag: mid };
+      return { text: mid > 0 ? 'You often came in late. Get the next finger ready early.' : 'You often came in early. Hold each note until the next click.' };
+    }
+  } else {
+    let bad = null;
+    for (const [name, c] of Object.entries(L.cents)) { const avg = c.sum / c.ms; if (c.ms > 500 && Math.abs(avg) >= 8 && (!bad || Math.abs(avg) > Math.abs(bad.avg))) bad = { name, avg, open: c.open }; }
+    if (bad) return { text: `${bad.name} was a little ${bad.avg < 0 ? 'flat' : 'sharp'}. ` + (bad.open ? 'That is an open string: tune it.' : `Move the finger slightly towards the ${bad.avg < 0 ? 'bridge' : 'scroll'}.`) };
+  }
+  return hard ? { text: `Bar ${hard} was the hardest.` } : null;
+}
+
+/** How far from its time a note may start: 'clean', 'retry' (close) or 'missed'. off is in ms. */
+function learnGrade(off) {
+  const tol = clamp(D.mpb * 0.15, 80, 140);
+  return off == null || Math.abs(off) > tol * 2 ? 'missed' : Math.abs(off) > tol ? 'retry' : 'clean';
+}
+/** The delay from the bow to here: recognising a pitch, the speakers' own delay, and what the player set. */
+const learnLag = () => 60 + (Sound.ctx().outputLatency || 0) * 1000 + (Store.data.learnLag || 0);
+
+function learnHandler(dt, now) {
+  if (!D || !D.learn) return null;
+  Scoring.active = false; // no points here
+  if (D.running === 'tempo') return learnTiming(dt, now);
+  const n = D.running === 'wait' && D.notes[D.i];
+  if (n && Live.valid) {
+    const c = centsFrom(Live.freq, n.midi);
+    if (Math.abs(c) < 60) {
+      const f = violinFingering(n), q = D.learn.cents[spelled(n)] = D.learn.cents[spelled(n)] || { sum: 0, ms: 0, open: !!f && f.finger === 0 };
+      q.sum += c * dt; q.ms += dt;
+    }
+  }
+  return drillHandler(dt, now);
+}
+
+/** In tempo only the start of each note counts: the first moment its pitch is heard. */
+function learnTiming(dt, now) {
+  const L = D.learn, r = tunerGrade(dt);
+  if (!Live.valid) { L.cand = null; return r; }
+  const heard = now - learnLag(), cur = Math.max(D.at, D.cursor);
+  let j = -1, off = 0;
+  for (let k = Math.max(D.at, cur - 1); k <= Math.min(D.notes.length - 1, cur + 2) && j < 0; k++) {
+    const n = D.notes[k];
+    if (n.isRest || L.onsets[k] != null) continue;
+    off = heard - (D.t0 + D.starts[k] * D.mpb);
+    // The same pitch twice: the first one still sounds, so it can't count as an early second.
+    const prev = prevPitchedNote(D.notes, k), early = prev && prev.midi === n.midi ? 0 : Math.min(250, D.mpb / 2);
+    if (off < -early || off > noteMs(n) + 150 || Math.abs(centsFrom(Live.freq, n.midi)) > 60) continue;
+    j = k;
+  }
+  if (j < 0) { L.cand = null; return r; }
+  if (!L.cand || L.cand.j !== j) L.cand = { j, off, n: 0 };
+  if (++L.cand.n < 3) return r; // a slide passes through other notes
+  L.onsets[j] = L.cand.off;
+  L.cand = null;
+  const s = learnGrade(L.onsets[j]);
+  if (s === 'clean') D.acc[j].green = Infinity; else if (s === 'retry') D.acc[j].close = Infinity;
+  if (D.done[j]) { D.states[j] = s; drawScore(); }
+  else if (j === D.cursor) setLive({ clean: 'green', retry: 'yellow', missed: 'red' }[s]);
+  return r;
+}
+
+function learnChooser() {
+  const L = D.learn, t = learnTask(), close = to => { L.choosing = false; learnGo(to); };
+  const pick = (view, mode) => {
+    const i = learnSteps(L.part).findIndex(s => s.view === view && s.mode === mode);
+    learnGo(i >= 0 ? { step: i, focus: L.focus } : { focus: L.focus, custom: { view, mode, k: mode === 'tempo' ? 0.6 : 1, goal: mode === 'tempo' ? 'Timing' : 'Pitch', how: mode === 'tempo' ? 'Only when you start each note counts.' : 'The music waits until each note is in tune.' } });
+  };
+  const seg = (items, now, set) => h('div', { class: 'seg' }, items.map(([v, label]) => h('button', { class: v === now ? 'sel' : '', onclick: () => set(v) }, label)));
+  const out = h('span', {}, `${D.bpm} bpm`);
+  return h('div', { class: 'card learn-choose' },
+    h('div', { class: 'row' }, L.parts.map(([a, b], i) => h('button', { class: i === L.part ? 'on' : '', title: `Bars ${a}–${b}`, onclick: () => close({ part: i, step: Math.min(L.rec.done[i] || 0, LEARN_PART.length - 1) }) },
+      `${(L.rec.done[i] || 0) >= LEARN_PART.length ? '✓ ' : ''}Part ${i + 1}`)),
+      h('button', { class: L.part === L.parts.length ? 'on' : '', onclick: () => close({ part: L.parts.length, step: Math.min(L.rec.done[L.parts.length] || 0, LEARN_WHOLE.length - 1) }) }, 'Whole piece')),
+    h('div', { class: 'row' },
+      seg([['wait', 'Pitch'], ['tempo', 'Timing']], t.mode, m => pick(t.view, m)),
+      seg([['road', '3D'], ['both', '3D + notes'], ['score', 'Notes']], t.view, v => pick(v, t.mode)),
+      D.to > D.from || L.focus ? h('label', { class: 'row' }, 'Only bar', h('select', { onchange: e => close({ focus: +e.target.value || null, custom: L.custom }) },
+        h('option', { value: '' }, '–'), learnBars().map(b => h('option', { value: b, selected: b === L.focus }, b)))) : null),
+    h('div', { class: 'row' },
+      h('label', { class: 'row' }, 'Tempo', h('input', { type: 'range', min: 30, max: 160, step: 1, value: D.bpm, oninput: e => { stopRun(); D.bpm = +e.target.value; L.ease = D.bpm / (L.base * t.k); out.textContent = `${D.bpm} bpm`; }, onchange: () => { resetRun(); renderView(); } }), out),
+      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: L.repeat, onchange: e => { L.repeat = e.target.checked; } }), 'Keep repeating this')));
+}
+/** The bars of the part in hand, by number. */
+function learnBars() {
+  const [a, b] = D.learn.parts[D.learn.part] || [1, D.nBars];
+  return Array.from({ length: b - a + 1 }, (_, i) => a + i);
+}
+
+/** Numbered steps with the current one marked; done(i) ticks a step, go(i) makes it a button. */
+function learnTrail(names, now, done, go) {
+  return h('ol', { class: 'learn-trail' }, names.map((name, i) => {
+    const ticked = done(i), cls = `${i === now ? 'now' : ''}${ticked ? ' done' : ''}`, kids = [h('i', {}, ticked && i !== now ? '✓' : String(i + 1)), h('span', {}, name)];
+    return h('li', { class: cls, 'aria-current': i === now ? 'step' : null }, go ? h('button', { title: name, 'aria-label': `Step ${i + 1}: ${name}${ticked ? ', done' : ''}`, onclick: () => go(i) }, kids) : h('div', {}, kids));
+  }));
+}
+/** Where you are: a bar with one piece per part (filled as its steps are done), and the steps of this part. */
+function learnProgress() {
+  const L = D.learn, n = L.parts.length, done = L.rec.done;
+  const label = i => (i === n ? 'Whole piece' : `Part ${i + 1}: bars ${L.parts[i].join('–')}`), of = i => (i === n ? LEARN_WHOLE : LEARN_PART).length;
+  return h('div', { class: 'learn-progress' },
+    h('div', { class: 'learn-parts' }, [...L.parts, null].map((_, i) => h('button', { class: `${i === L.part ? 'now' : ''}${i === n ? ' whole' : ''}`, title: label(i), 'aria-label': `${label(i)}, ${done[i] || 0} of ${of(i)} steps done`, 'aria-current': i === L.part ? 'true' : null,
+      onclick: () => learnGo({ part: i, step: Math.min(done[i] || 0, of(i) - 1) }) },
+    h('span', {}, i === n ? 'Whole' : String(i + 1)), h('i', {}, h('b', { style: `width:${Math.min(1, (done[i] || 0) / of(i)) * 100}%` }))))),
+    learnTrail(learnSteps(L.part).map(s => s.name), L.custom ? -1 : L.step, i => i < (done[L.part] || 0), i => learnGo({ step: i })));
+}
+
+function learnResult(r) {
+  const how = r.mode === 'tempo' ? 'on time' : 'in tune first time', L = D.learn;
+  const title = !r.plan ? 'You can play the whole piece from the notes!' : r.partial ? 'Done' : r.pass ? 'Well done' : 'Not yet';
+  return h('div', { class: 'card results ' + (r.pass ? 'pass' : 'fail') },
+    h('div', { class: 'big' }, title),
+    h('p', {}, `${r.clean} of ${r.total} notes ${how}. `, r.tip ? r.tip.text : ''),
+    h('div', { class: 'row' },
+      r.plan ? h('button', { class: 'primary', onclick: learnNext }, r.plan.label + ' →') : h('button', { class: 'primary', onclick: () => go('learn') }, 'Choose another piece'),
+      r.plan && r.plan.label.startsWith('Again') ? null : h('button', { onclick: () => { learnGo({ part: L.part, step: L.step, custom: L.custom, focus: L.focus, wins: L.wins }); practise(); } }, 'Again'),
+      r.tip && r.tip.lag ? h('button', { onclick: e => { Store.data.learnLag = clamp((Store.data.learnLag || 0) + r.tip.lag, -150, 400); Store.save(); e.currentTarget.disabled = true; toast('Adjusted. It counts from the next run.'); } }, 'It sounded together') : null,
+      r.plan && Mic.on ? h('button', { class: 'ghost', onclick: e => { clearTimeout(D.listenTimer); e.currentTarget.remove(); } }, 'Goes on by itself · Wait') : null));
+}
+
+function learnView() {
+  const L = D.learn, t = learnTask(), whole = L.part === L.parts.length;
+  const where = [whole ? 'Whole piece' : `Part ${L.part + 1} of ${L.parts.length}`, L.focus ? `bar ${L.focus}` : D.from === D.to ? `bar ${D.from}` : `bars ${D.from}–${D.to}`].join(' · ');
+  const full = roadFull;
+  return h('div', { class: full ? `road-full learn-${t.view}` : `learn${D.running && D.running !== 'demo' ? ' playing' : ''}` },
+    h('div', { class: 'row' },
+      full ? h('button', { onclick: () => setRoadFull(false), 'aria-label': 'Leave fullscreen' }, '✕') : h('button', { class: 'ghost', onclick: () => go('learn') }, '← Pieces'),
+      h('span', { class: 'muted small' }, full ? where : D.level.name), h('span', { class: 'spacer' }),
+      full ? null : h('button', { class: L.choosing ? 'on' : 'ghost', 'aria-expanded': String(L.choosing), onclick: () => { L.choosing = !L.choosing; renderView(); } }, 'Choose'),
+      h('button', { class: 'ghost', title: 'Correct a wrong note, starting at the one you are on', onclick: learnFix }, '✎ Fix notes'),
+      full ? null : h('button', { class: 'ghost', title: 'Fullscreen (keyboard: F)', 'aria-label': 'Fullscreen', onclick: () => setRoadFull(true) }, '⛶')),
+    learnProgress(),
+    full || D.running && D.running !== 'demo' ? null : h('div', { class: 'learn-goal' }, h('div', { class: 'muted small' }, where), h('h2', {}, L.focus ? `Only bar ${L.focus}: ${t.goal.toLowerCase()}` : t.goal), h('div', {}, t.how)),
+    L.choosing && !full ? learnChooser() : null,
+    D.finished && !D.running ? learnResult(D.finished) : null,
+    h('div', { class: 'status', id: 'status' }),
+    h('div', { class: 'road-play' }, listenButton(), startButton(), scrubBar()),
+    t.view === 'score' ? null : roadCanvas(),
+    t.view === 'road' ? null : scoreBox());
+}
+
+/* ---------- Choosing a piece ---------- */
+function learnSilence() { if (LEARN.playing) { Sound.stopAll(); clearTimeout(LEARN.playing); LEARN.playing = null; } }
+
+function learnPage() {
+  if (LEARN.stage === 'reading') return h('div', { class: 'card' }, h('p', { class: 'rec-status', id: 'learn-progress' }, LEARN.progress));
+  if (LEARN.stage === 'check') return learnCheckView();
+  if (LEARN.stage === 'save') return learnSaveView();
+  // Two inputs: with other files allowed as well, some phones don't offer the camera.
+  const open = e => learnRead([...e.target.files]);
+  const photo = h('input', { type: 'file', multiple: true, accept: 'image/*', hidden: true, onchange: open }), score = h('input', { type: 'file', accept: '.musicxml,.xml,.mxl', hidden: true, onchange: open });
+  const seen = Store.data.learn || {};
+  const row = (track, lvl, idx) => {
+    const r = seen[levelKey(track.id, lvl)], n = r ? r.done.length - 1 : 0, done = r ? r.done.slice(0, n).filter(d => d >= LEARN_PART.length).length : 0;
+    return h('div', { class: 'mine-row' },
+      h('button', { class: 'lvl', onclick: () => learnOpen(track.id, idx) }, h('span', { class: 't' }, lvl.name),
+        h('span', { class: 'muted small' }, !r ? '' : r.done[n] >= LEARN_WHOLE.length ? '✓ Learned' : `${done} of ${n} part${n === 1 ? '' : 's'}`)),
+      lvl.mine ? h('button', { title: 'Check or correct the notes', 'aria-label': `Check the notes of ${lvl.name}`, onclick: () => learnCheckSaved(lvl) }, '✎') : null);
+  };
+  return h('div', { class: 'learn' },
+    h('h2', {}, 'What do you want to learn?'),
+    LEARN.error ? h('p', { class: 'scan-error' }, LEARN.error) : null,
+    h('div', { class: 'card' }, photo, score,
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => photo.click() }, '📷 Photo of sheet music'), h('button', { onclick: () => score.click() }, 'MusicXML file')),
+      h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'Single-line violin music. For several pages, choose the pictures together, in order.')),
+    ['mine', 'pieces', 'warmups'].map(id => TRACK_BY_ID[id]).filter(t => t.levels.length).map(t => h('div', { class: 'card' }, h('h3', {}, t.name), h('div', { class: 'levels' }, t.levels.map((l, i) => row(t, l, i))))));
+}
+
+/* ---------- Reading a picture ---------- */
+async function learnRead(files) {
+  if (!files.length) return;
+  const job = ++LEARN.job, say = text => { LEARN.progress = text; const el = document.getElementById('learn-progress'); if (el) el.textContent = text; return new Promise(r => setTimeout(r, 30)); };
+  Object.assign(LEARN, { stage: 'reading', error: null, files: [], pages: [], progress: 'Opening…', entryId: null });
+  renderView();
+  try {
+    const pictures = files.filter(f => !/\.(musicxml|xml|mxl)$/i.test(f.name));
+    if (!pictures.length) {
+      const { parsed } = await readScoreFile(files[0]);
+      if (job !== LEARN.job) return;
+      learnCheck(parsed, new Set(), parsed.title || files[0].name.replace(/\.\w+$/, ''));
+      return;
+    }
+    const parts = [];
+    for (const [k, file] of pictures.entries()) {
+      const page = pictures.length > 1 ? `Page ${k + 1} of ${pictures.length}: ` : '';
+      await say(page + 'finding the music…');
+      const bmp = await createImageBitmap(file), z = Math.min(1, SCAN_MAX_SIDE / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * z); c.height = Math.round(bmp.height * z);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      const grey = canvasGrey(c), found = OMR.rectify(grey), img = found ? OMR.warp(grey, found.corners, found.w, found.h) : grey;
+      const first = parts[0] && parts[0].piece, known = first ? { fifths: first.fifths, beats: first.beats, beatType: first.beatType, position: parts[k - 1].piece.endPosition } : {};
+      const reads = [];
+      let err = null;
+      for (const [i, ink] of SCAN_INKS.entries()) {
+        await say(`${page}reading, pass ${i + 1} of ${SCAN_INKS.length}…`);
+        if (job !== LEARN.job) return;
+        try { reads.push(OMR.read(img, { ...known, ink })); } catch (e) { err = e; }
+      }
+      if (!reads.length) throw new Error(`${page}${err ? err.message : 'no music found.'}`);
+      parts.push(learnVote(reads, !first, known));
+    }
+    const all = parts.length > 1 ? OMR.join(parts) : { piece: parts[0].piece, unsure: parts[0].unsure, offsets: [0], cuts: [0] };
+    // Where each note stands in its picture.
+    parts.forEach((p, k) => p.sources.forEach((s, li) => {
+      const n = s && li >= (all.cuts[k] || 0) && all.piece.notes[li + all.offsets[k]], r = s && p.reads[s.k];
+      const hd = n && r.heads.find(q => q.noteIndex === s.j), rest = n && !hd && r.rests.find(q => q.noteIndex === s.j);
+      if (hd || rest) n.src = { page: k, box: hd ? hd.box : [rest.c.x0, rest.c.y0, rest.c.x1, rest.c.y1] };
+    }));
+    LEARN.files = pictures;
+    LEARN.pages = parts.map(p => ({ img: p.reads[p.ref].img, staves: p.reads[p.ref].staves }));
+    learnCheck(all.piece, new Set(all.unsure.map(i => all.piece.notes[i])), '');
+  } catch (e) {
+    console.error(e);
+    if (job !== LEARN.job) return;
+    LEARN.stage = 'pick';
+    LEARN.error = `That could not be read: ${e.message} Try a straighter, sharper photo with the music filling it, or mark the area yourself on the Scan page.`;
+    if (currentView === 'learn') renderView();
+  }
+}
+/** Several reads of one picture into one, as the Scan page does it. */
+function learnVote(reads, first, known) {
+  const pieces = reads.map(r => r.piece);
+  const v = reads.length > 1 ? OMR.vote(pieces) : { piece: pieces[0], unsure: [], ref: 0, sources: pieces[0].notes.map((_, j) => ({ k: 0, j })) };
+  if (reads.some(r => r.piece.timeFound) || known.beats) {
+    const o = { shortFirst: first, shortLast: true };
+    v.unsure = [...new Set([...v.unsure, ...OMR.barsFromReads(v.piece, pieces, o), ...OMR.fitBars(v.piece, o)])];
+  }
+  v.piece.notes.forEach(n => { delete n.durAlts; });
+  return { piece: v.piece, unsure: v.unsure, sources: v.sources, ref: v.ref, reads };
+}
+
+/* ---------- Checking the notes, one line at a time ---------- */
+function learnCheck(piece, unsure, title, entryId = null) {
+  const bars = barsOf(piece.notes, piece.measureLengths, barBeatsOf(piece));
+  Object.assign(LEARN, { stage: 'check', line: 0, sel: -1, undo: [], unsure, title, entryId, error: null, back: null,
+    piece: { ...piece, notes: piece.notes.map(n => n), slurs: (piece.slurs || []).map(s => ({ ...s })), measureLengths: bars.map(b => b.notes.length), lineStarts: (piece.lineStarts || []).slice() } });
+  if (currentView === 'learn') { renderView(); window.scrollTo(0, 0); }
+}
+function learnCheckSaved(level) {
+  const kept = LEARN.kept && LEARN.kept.id === level.id ? LEARN.kept : null;
+  Object.assign(LEARN, { files: kept ? kept.files : [], pages: [] });
+  try { learnCheck(levelScore(level), new Set(), level.name, level.id); } catch (e) { toast(`Couldn't open "${level.name}": ${e.message}`, 5000); }
+}
+/** The lines to check as bar ranges [from, to): the picture's own lines, or four bars at a time. */
+function learnLines() {
+  const p = LEARN.piece, n = p.measureLengths.length;
+  const starts = [0, ...(p.lineStarts.length ? p.lineStarts : Array.from({ length: Math.ceil(n / 4) - 1 }, (_, i) => (i + 1) * 4))].filter((b, i, a) => b < n && a.indexOf(b) === i);
+  return starts.map((b, i) => [b, starts[i + 1] || n]);
+}
+const learnBarStart = b => LEARN.piece.measureLengths.slice(0, b).reduce((x, y) => x + y, 0);
+function learnBarOf(i) { let b = 0, k = 0; for (const len of LEARN.piece.measureLengths) { if (i < k + len) return b; k += len; b++; } return b - 1; }
+/** What looks wrong on this line, the first thing only. */
+function learnProblem([a, b]) {
+  const p = LEARN.piece, want = barBeatsOf(p), last = p.measureLengths.length - 1;
+  for (let bar = a; bar < b; bar++) {
+    const s = learnBarStart(bar), notes = p.notes.slice(s, s + p.measureLengths[bar]);
+    const u = notes.findIndex(n => LEARN.unsure.has(n));
+    if (u >= 0) return { i: s + u, text: `Bar ${bar + 1}: the red note was hard to read. Compare it with the picture.` };
+    const got = notes.reduce((t, n) => t + noteBeats(n), 0);
+    // A short first bar is a pickup, and a short last one its partner.
+    if (Math.abs(got - want) > 1e-6 && !(got < want && (bar === 0 || bar === last))) return { i: s, text: `Bar ${bar + 1} has ${fmtBeats(got)} beats instead of ${fmtBeats(want)}. Look for a wrong note length or a missing bar line.` };
+  }
+  return null;
+}
+
+/** Every correction goes through here, so each one can be undone. */
+function learnEdit(change) {
+  const L = LEARN, p = L.piece;
+  const before = { piece: { ...p, notes: p.notes.slice(), slurs: p.slurs.map(s => ({ ...s })), measureLengths: p.measureLengths.slice(), lineStarts: p.lineStarts.slice() }, unsure: new Set(L.unsure), sel: L.sel };
+  if (change(p) === false) return;
+  L.undo.push(before);
+  L.line = clamp(L.line, 0, learnLines().length - 1);
+  learnRedraw();
+}
+function learnUndo() { const b = LEARN.undo.pop(); if (b) { Object.assign(LEARN, b); LEARN.line = clamp(LEARN.line, 0, learnLines().length - 1); learnRedraw(); } }
+/** Changes the selected note into a new one; what was marked for the old note no longer holds. */
+function learnChange(fields) {
+  const i = LEARN.sel;
+  if (i < 0) return;
+  learnEdit(p => {
+    const old = p.notes[i], n = { ...old, ...fields };
+    if (!n.isRest) {
+      n.midi = midiOfNote(n.step, n.alter, n.octave);
+      if (n.midi < 55 || n.midi > 100) return false; // below the G string, or off the fingerboard
+      if (n.midi !== old.midi) { delete n.finger; delete n.openString; }
+    }
+    LEARN.unsure.delete(old);
+    p.notes[i] = n;
+  });
+}
+function learnMove(d) {
+  const n = LEARN.piece.notes[LEARN.sel];
+  if (!n || n.isRest) return;
+  const at = n.octave * 7 + DIATONIC_STEPS.indexOf(n.step) + d, step = DIATONIC_STEPS[mod(at, 7)];
+  learnChange({ step, octave: Math.floor(at / 7), alter: keyAccidentalMap(LEARN.piece.fifths || 0)[step] || 0 });
+}
+function learnInsert() {
+  const i = LEARN.sel;
+  if (i < 0) return;
+  learnEdit(p => {
+    const { src, bow, ...n } = p.notes[i];
+    p.notes.splice(i + 1, 0, n);
+    p.measureLengths[learnBarOf(i)]++;
+    p.slurs.forEach(s => { if (s.start > i) s.start++; if (s.stop > i) s.stop++; });
+    LEARN.sel = i + 1;
+  });
+}
+function learnDelete() {
+  const i = LEARN.sel;
+  if (i < 0 || LEARN.piece.notes.length < 2) return;
+  learnEdit(p => {
+    const b = learnBarOf(i);
+    LEARN.unsure.delete(p.notes[i]);
+    p.notes.splice(i, 1);
+    p.slurs.forEach(s => { if (s.start > i) s.start--; if (s.stop >= i) s.stop--; });
+    p.slurs = p.slurs.filter(s => s.stop > s.start);
+    if (!--p.measureLengths[b]) { p.measureLengths.splice(b, 1); p.lineStarts = p.lineStarts.map(x => (x > b ? x - 1 : x)).filter((x, k, a) => x > 0 && a.indexOf(x) === k); }
+    LEARN.sel = Math.min(i, p.notes.length - 1);
+  });
+}
+/** Adds a bar line in front of the selected note, or removes the one there. */
+function learnBarLine() {
+  const i = LEARN.sel;
+  if (i < 1) return;
+  learnEdit(p => {
+    const b = learnBarOf(i), s = learnBarStart(b);
+    if (i === s) {
+      p.measureLengths.splice(b - 1, 2, p.measureLengths[b - 1] + p.measureLengths[b]);
+      p.lineStarts = p.lineStarts.filter(x => x !== b).map(x => (x > b ? x - 1 : x));
+    } else {
+      p.measureLengths.splice(b, 1, i - s, p.measureLengths[b] - (i - s));
+      p.lineStarts = p.lineStarts.map(x => (x > b ? x + 1 : x));
+    }
+  });
+}
+/** Slurs the selected note to the next one, or takes its slur away. */
+function learnSlur() {
+  const i = LEARN.sel;
+  if (i < 0) return;
+  learnEdit(p => {
+    const on = p.slurs.find(s => s.start <= i && s.stop > i);
+    if (on) { p.slurs = p.slurs.filter(s => s !== on); return; }
+    if (i + 1 >= p.notes.length || p.notes[i].isRest || p.notes[i + 1].isRest) return false;
+    const before = p.slurs.find(s => s.stop === i), after = p.slurs.find(s => s.start === i + 1);
+    p.slurs = p.slurs.filter(s => s !== before && s !== after);
+    p.slurs.push({ start: before ? before.start : i, stop: after ? after.stop : i + 1 });
+    p.slurs.sort((x, y) => x.start - y.start);
+  });
+}
+/** Another key signature: notes that followed the old one follow the new one. */
+function learnKeySig(fifths) {
+  learnEdit(p => {
+    const was = keyAccidentalMap(p.fifths || 0), now = keyAccidentalMap(fifths);
+    p.notes = p.notes.map(n => {
+      if (n.isRest || (n.alter || 0) !== (was[n.step] || 0) || (was[n.step] || 0) === (now[n.step] || 0)) return n;
+      const q = { ...n, alter: now[n.step] || 0 };
+      q.midi = midiOfNote(q.step, q.alter, q.octave);
+      if (LEARN.unsure.delete(n)) LEARN.unsure.add(q);
+      return q;
+    });
+    p.fifths = fifths;
+  });
+}
+
+/** The steps before practising, for a piece that was just read. */
+const learnNewTrail = now => learnTrail(['Check the notes', 'Save', 'Learn it'], now, i => i < now);
+
+function learnCheckView() {
+  const L = LEARN, p = L.piece, lines = learnLines(), at = lines[L.line], n = p.notes[L.sel], bad = learnProblem(at), last = L.line === lines.length - 1;
+  const btn = (label, title, onclick, on, off) => h('button', { class: on ? 'on' : '', title, 'aria-label': title, disabled: !!off, onclick }, label);
+  const dur = [['w', '𝅝'], ['h', '𝅗𝅥'], ['q', '♩'], ['8', '♪'], ['16', '𝅘𝅥𝅯']];
+  const times = [...new Set(['4/4', '3/4', '2/4', '2/2', '6/8', '3/8', `${p.beats}/${p.beatType}`])];
+  const turn = d => { L.line += d; L.sel = -1; learnSilence(); renderView(); window.scrollTo(0, 0); };
+  return h('div', { class: 'learn' },
+    h('div', { class: 'row' }, L.back ? h('button', { class: 'ghost', onclick: learnBack }, '← Back without saving') : h('button', { class: 'ghost', onclick: () => { learnSilence(); L.job++; L.stage = 'pick'; renderView(); } }, '← Pieces'), h('span', { class: 'spacer' }), h('span', { class: 'muted small' }, `Line ${L.line + 1} of ${lines.length}`)),
+    L.back ? null : learnNewTrail(0),
+    h('div', { class: 'learn-goal' }, h('h2', {}, L.back ? 'Fix the notes' : L.pages.length ? 'Do these two match?' : 'Are these notes right?'),
+      h('div', { class: bad ? 'learn-bad' : '' }, bad ? [bad.text, ' ', L.sel === bad.i ? null : h('button', { class: 'small', onclick: () => { L.sel = bad.i; learnRedraw(); } }, 'Show')] : 'Tap a note to correct it.')),
+    L.pages.length ? h('div', { class: 'learn-photo' }, h('canvas', { id: 'learn-photo', role: 'img', 'aria-label': 'This line in your picture' })) : null,
+    h('div', { class: 'score-wrap jump', id: 'learn-score', onclick: learnTap }, h('div', { class: 'host' })),
+    n ? h('div', { class: 'toolbar learn-tools' },
+      n.isRest ? null : [btn('↑', 'Higher (keyboard: ↑)', () => learnMove(1)), btn('↓', 'Lower (keyboard: ↓)', () => learnMove(-1)),
+        h('div', { class: 'seg' }, [[-1, '♭', 'Flat'], [0, '♮', 'Natural'], [1, '♯', 'Sharp']].map(([a, s, t]) => h('button', { class: (n.alter || 0) === a ? 'sel' : '', title: t, 'aria-label': t, onclick: () => learnChange({ alter: a }) }, s)))],
+      h('div', { class: 'seg dur' }, dur.map(([d, s]) => h('button', { class: n.vexDuration === d ? 'sel' : '', title: DUR_WORDS[d], 'aria-label': DUR_WORDS[d], onclick: () => learnChange({ vexDuration: d }) }, s))),
+      btn('.', 'Dotted', () => learnChange({ dotted: !n.dotted }), n.dotted),
+      btn('Rest', 'Note or rest', () => learnChange(n.isRest ? { isRest: false, step: 'B', alter: keyAccidentalMap(p.fifths || 0).B || 0, octave: 4 } : { isRest: true, midi: null, position: undefined, bow: undefined }), n.isRest),
+      btn('Slur', 'Slur to the next note', learnSlur, p.slurs.some(s => s.start <= L.sel && s.stop > L.sel)),
+      btn('| Bar line', 'Bar line in front of this note', learnBarLine, L.sel > 0 && learnBarStart(learnBarOf(L.sel)) === L.sel, L.sel < 1),
+      btn('+ Add', 'Add a note after this one', learnInsert), btn('Delete', 'Delete this note (keyboard: Delete)', learnDelete),
+      L.unsure.has(n) ? btn('✓ It is right', 'Keep it as it is', () => learnEdit(() => { L.unsure.delete(n); })) : null) : null,
+    L.line === 0 ? h('div', { class: 'row small' },
+      h('label', { class: 'row' }, 'Key', h('select', { onchange: e => learnKeySig(+e.target.value) }, [-4, -3, -2, -1, 0, 1, 2, 3, 4, 5].concat(Math.abs(p.fifths) > 4 && p.fifths !== 5 ? [p.fifths] : []).map(f => h('option', { value: f, selected: f === (p.fifths || 0) }, `${pretty(keyName(f))} major${f ? ` (${Math.abs(f)}${f > 0 ? '♯' : '♭'})` : ''}`)))),
+      h('label', { class: 'row' }, 'Time', h('select', { onchange: e => { const [a, b] = e.target.value.split('/').map(Number); learnEdit(q => { q.beats = a; q.beatType = b; }); } }, times.map(t => h('option', { value: t, selected: t === `${p.beats}/${p.beatType}` }, t))))) : null,
+    h('div', { class: 'row learn-foot' },
+      L.line ? h('button', { onclick: () => turn(-1) }, '← Back') : null,
+      h('button', { onclick: learnListen }, L.playing ? '■ Stop' : '▶ Listen'),
+      L.undo.length ? h('button', { onclick: learnUndo }, '↶ Undo') : null,
+      h('span', { class: 'spacer' }),
+      L.back && !last ? h('button', { onclick: () => turn(1) }, 'Next line') : null,
+      L.back ? h('button', { class: 'primary', onclick: L.undo.length ? learnSave : learnBack }, L.undo.length ? 'Save and go on →' : 'Go on →')
+        : h('button', { class: 'primary', onclick: () => { if (last) { learnSilence(); L.stage = 'save'; renderView(); } else turn(1); } }, last ? 'All correct →' : 'Next line →')));
+}
+/** Plays the line being checked. */
+function learnListen(e) {
+  const btn = e.currentTarget, p = LEARN.piece;
+  if (LEARN.playing) { learnSilence(); btn.textContent = '▶ Listen'; return; }
+  const [a, b] = learnLines()[LEARN.line], s = learnBarStart(a), t = learnBarStart(b), bpm = clamp(p.bpm || settings.editorBpm, 40, 100);
+  const { totalBeats } = Sound.playNotes(p.notes.slice(s, t), p.slurs.filter(x => x.start >= s && x.stop < t).map(x => ({ start: x.start - s, stop: x.stop - s })), bpm, performance.now() + 80);
+  btn.textContent = '■ Stop';
+  LEARN.playing = setTimeout(() => { LEARN.playing = null; btn.textContent = '▶ Listen'; }, totalBeats * 60000 / bpm + 300);
+}
+function drawLearn() {
+  const wrap = document.getElementById('learn-score'), L = LEARN;
+  if (!wrap || !window.Vex) return;
+  const p = L.piece, [a, b] = learnLines()[L.line], s = learnBarStart(a), t = learnBarStart(b), notes = p.notes.slice(s, t);
+  try {
+    L.layout = renderScore(wrap, wrap.querySelector('.host'), { notes, piece: p, measureLengths: p.measureLengths.slice(a, b), firstBar: a + 1,
+      slurs: p.slurs.filter(x => x.start >= s && x.stop < t).map(x => ({ start: x.start - s, stop: x.stop - s })),
+      states: notes.map((n, i) => (s + i === L.sel ? 'current' : L.unsure.has(n) ? 'missed' : null)), cursor: L.sel >= s && L.sel < t ? L.sel - s : null, finalBar: b === p.measureLengths.length });
+  } catch (e) { console.error(e); wrap.querySelector('.host').innerHTML = `<p class="empty">Could not draw: ${escapeXml(e.message)}</p>`; }
+  drawLearnPhoto(notes);
+}
+/** The same line cut out of the picture, with the selected note framed. */
+function drawLearnPhoto(notes) {
+  const cv = document.getElementById('learn-photo');
+  if (!cv) return;
+  const srcs = notes.map(n => n.src).filter(Boolean), sel = LEARN.piece.notes[LEARN.sel];
+  const pageNo = srcs.length ? srcs[srcs.length >> 1].page : -1, page = LEARN.pages[pageNo];
+  cv.parentElement.hidden = !page;
+  if (!page) return;
+  const ys = srcs.filter(q => q.page === pageNo).map(q => (q.box[1] + q.box[3]) / 2).sort((x, y) => x - y), mid = ys[ys.length >> 1], I = page.img;
+  const st = page.staves.reduce((m, q) => (Math.abs(OMR.lineY(q, 2, (q.left + q.right) / 2) - mid) < Math.abs(OMR.lineY(m, 2, (m.left + m.right) / 2) - mid) ? q : m));
+  const D5 = OMR_D * 5, yl = [st.left, st.right].flatMap(x => [OMR.lineY(st, 0, x), OMR.lineY(st, 4, x)]);
+  const x0 = Math.max(0, Math.floor(st.left - OMR_D * 2)), x1 = Math.min(I.w, Math.ceil(st.right + OMR_D * 2)), y0 = Math.max(0, Math.floor(Math.min(...yl) - D5)), y1 = Math.min(I.h, Math.ceil(Math.max(...yl) + D5));
+  cv.width = x1 - x0; cv.height = y1 - y0;
+  const cx = cv.getContext('2d'), id = cx.createImageData(cv.width, cv.height);
+  for (let y = y0, j = 0; y < y1; y++) for (let x = x0; x < x1; x++, j += 4) { id.data[j] = id.data[j + 1] = id.data[j + 2] = I.g[y * I.w + x]; id.data[j + 3] = 255; }
+  cx.putImageData(id, 0, 0);
+  if (!sel || !sel.src || sel.src.page !== pageNo) return;
+  const [a, b, c, d] = sel.src.box, m = OMR_D * 0.35;
+  cx.strokeStyle = NOTE_COLORS.current; cx.lineWidth = 4;
+  cx.strokeRect(a - x0 - m, b - y0 - m, c - a + m * 2, d - b + m * 2);
+  // On a phone the line is wider than the screen.
+  const box = cv.parentElement, k = (cv.clientWidth || cv.width) / cv.width;
+  box.scrollLeft = (a - x0) * k - box.clientWidth / 2;
+}
+function learnTap(e) {
+  const wrap = e.currentTarget, lay = LEARN.layout;
+  if (!lay) return;
+  const r = wrap.getBoundingClientRect(), k = lay.scale || 1, x = (e.clientX - r.left + wrap.scrollLeft) / k, y = (e.clientY - r.top + wrap.scrollTop) / k;
+  let best = -1, bd = Infinity;
+  lay.vexNotes.forEach((vn, i) => {
+    const l = vn && lay.lines[lay.lineOf[i]];
+    if (!l || y < l.y || y >= l.y + SYS_H) return;
+    const dx = Math.abs(vn.getAbsoluteX() + 5 - x);
+    if (dx < bd) { bd = dx; best = i; }
+  });
+  if (best < 0) return;
+  LEARN.sel = learnBarStart(learnLines()[LEARN.line][0]) + best;
+  learnRedraw();
+}
+/** Keys while checking: arrows, Delete and Ctrl-free letters only, so the browser's own keep working. */
+function learnKey(e) {
+  const L = LEARN;
+  if (L.stage !== 'check') return false;
+  const [a, b] = learnLines()[L.line], s = learnBarStart(a), t = learnBarStart(b) - 1;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { L.sel = L.sel < 0 ? s : clamp(L.sel + (e.key === 'ArrowLeft' ? -1 : 1), s, t); learnRedraw(); return true; }
+  if (L.sel < 0) return false;
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { learnMove(e.key === 'ArrowUp' ? 1 : -1); return true; }
+  if (e.key === 'Delete' || e.key === 'Backspace') { learnDelete(); return true; }
+  return false;
+}
+
+/* ---------- Saving ---------- */
+/** The checked piece, without what only the check page needs. */
+function learnPiece() {
+  const p = LEARN.piece, el = document.getElementById('learn-title'), title = ((el ? el.value : LEARN.title) || '').trim() || 'My piece';
+  return { ...p, title, composer: p.composer || '', bpm: p.bpm || settings.editorBpm, notes: p.notes.map(({ src, ...n }) => n) };
+}
+function learnSave() {
+  const p = learnPiece(), xml = notesToMusicXML(p), L = LEARN, all = Store.data.learn || {};
+  learnSilence();
+  const entry = (L.entryId && Store.updatePiece(L.entryId, { title: p.title, xml })) || Store.addPiece({ title: p.title, composer: p.composer, xml, source: L.pages.length ? 'scan' : 'import' });
+  // A built-in piece can't be changed: the copy takes over what was learned.
+  const from = L.back && all[`${L.back.trackId}:${L.back.id}`];
+  if (from && !L.entryId) { all[`mine:${entry.id}`] = JSON.parse(JSON.stringify(from)); toast(`Your corrected copy "${entry.title}" is in My pieces.`, 4000); }
+  const kept = L.pages.length ? { id: entry.id, files: L.files, pages: L.pages, src: L.piece.notes.map(n => n.src) } : L.kept;
+  Object.assign(L, { stage: 'pick', files: [], pages: [], piece: null, unsure: null, undo: [], entryId: null, back: null, kept });
+  Store.save();
+  learnOpen('mine', TRACK_BY_ID.mine.levels.findIndex(l => l.id === entry.id));
+}
+function learnDownloadPictures() {
+  LEARN.files.forEach((f, i) => setTimeout(() => {
+    const a = h('a', { href: URL.createObjectURL(f), download: f.name || `page-${i + 1}.jpg` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }, i * 400)); // browsers drop downloads that start at the same moment
+}
+function learnSaveView() {
+  const L = LEARN, left = L.unsure.size;
+  return h('div', { class: 'learn' },
+    h('button', { class: 'ghost', onclick: () => { L.title = document.getElementById('learn-title').value; L.stage = 'check'; renderView(); } }, '← Check again'),
+    learnNewTrail(1),
+    h('div', { class: 'learn-goal' }, h('h2', {}, 'Save the piece'), h('div', {}, 'It is kept in this browser, in My pieces.'), left ? h('div', { class: 'learn-bad' }, `${left} note${left === 1 ? ' is' : 's are'} still marked as hard to read.`) : null),
+    h('div', { class: 'card' },
+      h('label', { class: 'row' }, 'Name', h('input', { type: 'text', id: 'learn-title', value: L.title, placeholder: 'My piece', style: 'flex:1;min-width:160px' })),
+      h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: learnSave }, 'Save and start →'), h('span', { class: 'spacer' }),
+        L.files.length ? h('button', { onclick: learnDownloadPictures }, `⬇ Original picture${L.files.length > 1 ? 's' : ''}`) : null,
+        h('button', { onclick: () => { const p = learnPiece(); downloadText(notesToMusicXML(p), safeFileName(p.title) + '.musicxml', 'application/vnd.recordare.musicxml+xml'); } }, '⬇ Notes (MusicXML)')),
+      L.files.length ? h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'The picture itself is not kept in the browser. Download it here if you need it later.') : null));
+}
+
+/* =========================================================================
    Views and routing. The hash names the page, so reload and Back land in the same place:
      #home #tuner #strings #record #editor #scan #theory #settings #drill/<track>/<piece>
+     #learn #learn/<track>/<piece>
    ========================================================================= */
 let currentView = 'home';
 const MIC_VIEWS = ['drill', 'tuner', 'strings', 'record'];
@@ -6104,16 +6878,18 @@ const MIC_VIEWS = ['drill', 'tuner', 'strings', 'record'];
 function renderView() {
   const view = document.getElementById('view');
   view.innerHTML = '';
-  for (const b of document.querySelectorAll('[data-nav]')) b.classList.toggle('primary', b.dataset.nav === currentView);
+  for (const b of document.querySelectorAll('[data-nav]')) b.classList.toggle('primary', b.dataset.nav === (D && D.learn ? 'learn' : currentView));
   document.body.classList.toggle('full', roadFull && currentView === 'drill' && !!D);
+  for (const [k, on] of [['learning', D && D.learn], ['learn-page', currentView === 'learn'], ['learn-timing', D && D.learn && D.mode === 'tempo']]) document.body.classList.toggle(k, !!on);
   renderDock();
   if (currentView === 'home') view.append(homeView());
-  else if (currentView === 'drill' && D) { view.append(drillView()); drawStatus(); Road.start(); drawScore(); }
+  else if (currentView === 'drill' && D) { view.append(D.learn ? learnView() : drillView()); drawStatus(); Road.start(); drawScore(); }
   else if (currentView === 'tuner') view.append(tunerView());
   else if (currentView === 'strings') view.append(stringsView());
   else if (currentView === 'record') { view.append(recordView()); drawTakeWave(); }
   else if (currentView === 'editor') { view.append(editorView()); drawEditor(); }
   else if (currentView === 'scan') { view.append(scanView()); drawScan(); }
+  else if (currentView === 'learn') { view.append(learnPage()); if (LEARN.stage === 'check') drawLearn(); }
   else if (currentView === 'theory') view.append(theoryView());
   else if (currentView === 'settings') view.append(settingsView());
   Scoring.paint();
@@ -6126,6 +6902,7 @@ function go(v) {
   // The recorder hangs off the microphone, which other pages keep running.
   if (v !== 'record') REC.stop();
   if (v !== 'scan') scanStop();
+  learnSilence();
   if (!MIC_VIEWS.includes(v)) Mic.stop();
   if (ED && ED.playing) { Sound.stopAll(); clearTimeout(ED.playing); ED.playing = null; }
   Live.handler = v === 'tuner' ? tunerHandler : v === 'strings' ? stringsHandler : v === 'record' ? recordHandler : null;
@@ -6139,7 +6916,7 @@ function go(v) {
 }
 
 function currentRoute() {
-  if (currentView === 'drill' && D) return `drill/${D.track.id}/${encodeURIComponent(D.level.id)}`;
+  if (currentView === 'drill' && D) return `${D.learn ? 'learn' : 'drill'}/${D.track.id}/${encodeURIComponent(D.level.id)}`;
   return currentView;
 }
 function syncRoute() {
@@ -6155,7 +6932,11 @@ function openRoute() {
     const idx = track ? track.levels.findIndex(l => l.id === decodeURIComponent(raw)) : -1;
     if (idx >= 0) { session = null; return openLevel(trackId, idx); }
   }
-  go(['tuner', 'strings', 'record', 'editor', 'scan', 'theory', 'settings'].includes(view) ? view : 'home');
+  if (view === 'learn' && trackId) {
+    const track = TRACK_BY_ID[trackId], idx = track ? track.levels.findIndex(l => l.id === decodeURIComponent(raw)) : -1;
+    return idx >= 0 ? learnOpen(trackId, idx) : go('learn');
+  }
+  go(['learn', 'tuner', 'strings', 'record', 'editor', 'scan', 'theory', 'settings'].includes(view) ? view : 'home');
 }
 
 /* =========================================================================
@@ -6174,20 +6955,21 @@ function onKeyDown(e) {
     if (editorKey(e)) e.preventDefault();
     return;
   }
+  if (currentView === 'learn') { if (learnKey(e)) e.preventDefault(); return; }
   if (currentView !== 'drill' || !D) return;
   const k = e.key.toLowerCase();
   if (k === ' ') {
     e.preventDefault();
     // A button keeps focus after a click; Space is for playing, not for pressing it again (Enter does).
     if (e.target.tagName === 'BUTTON') e.target.blur();
-    if (!e.repeat) playPause();
+    if (!e.repeat) { if (D.learn && D.finished && D.finished.next && !D.running) learnNext(); else playPause(); }
   } else if ((k === 'arrowleft' || k === 'arrowright') && e.target.type !== 'range') {
     e.preventDefault();
     const n = k === 'arrowleft' ? -1 : 1;
     if (e.shiftKey) scrubNotes(n); else scrubBars(n);
-  } else if (k === 'f' && (roadFull || settings.practiceView !== 'score')) setRoadFull(!roadFull);
+  } else if (k === 'f' && (roadFull || D.learn || settings.practiceView !== 'score')) setRoadFull(!roadFull);
   else if (k === 'escape' && roadFull) setRoadFull(false);
-  else if (k === 'n' && roadFull) toggleFullNotes();
+  else if (k === 'n' && roadFull && !D.learn) toggleFullNotes();
   else if (k === 's') practise();
   else if (k === 'l') listen();
   else if (k === 'r') restartRun();
@@ -6224,7 +7006,7 @@ function boot() {
   window.addEventListener('resize', () => {
     Halo.resize();
     clearTimeout(resizeT);
-    resizeT = setTimeout(() => { if (currentView === 'drill') { Road.fit(); drawScore(); } if (currentView === 'editor') drawEditor(); if (currentView === 'scan') drawScan(); }, 120);
+    resizeT = setTimeout(() => { if (currentView === 'drill') { Road.fit(); drawScore(); } if (currentView === 'editor') drawEditor(); if (currentView === 'scan') drawScan(); if (currentView === 'learn' && LEARN.stage === 'check') drawLearn(); }, 120);
   });
   // Every tap: a context interrupted since the last one is resumed inside a user gesture.
   document.addEventListener('pointerdown', () => Sound.unlock());
