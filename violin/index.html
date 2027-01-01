@@ -248,7 +248,8 @@ body.picking #dock, body.picking header.top { display: none; }
 .learn-tools button { min-height: 38px; }
 .learn-foot { margin-top: 14px; }
 /* Timing is judged alone, so the tuning meter would only distract. */
-body.learning #dock .hud, body.learn-timing #dock { display: none; }
+body.learning #dock .hud, body.learning #dock .spacer, body.learn-timing #dock { display: none; }
+body.learning #dock { justify-content: center; }
 @media (max-width: 640px), (max-height: 480px) {
   /* The music gets the screen: no header while practising, one row of menu elsewhere in Learn. */
   body.learning header.top { display: none; }
@@ -453,6 +454,15 @@ function keyAccidentalMap(fifths) {
   else if (fifths < 0) for (let i = 0; i < Math.min(-fifths, 7); i++) map[FLAT_ORDER_STEPS[i]] = -1;
   return map;
 }
+const ACC_SIGNS = { '-2': '♭♭', '-1': '♭', 0: '♮', 1: '♯', 2: '♯♯' };
+/** The key in force in a bar (from 0). piece.keys holds the changes after the start: [{ bar, fifths }]. */
+const keyAt = (p, bar) => ((p && p.keys) || []).reduce((f, k) => (k.bar <= bar ? k.fifths : f), (p && p.fifths) || 0);
+/** What one key changes from another, as notes with their new sign: ['F♯', 'B♮']. */
+function keyChanges(was, now) {
+  const a = keyAccidentalMap(was), b = keyAccidentalMap(now);
+  return SHARP_ORDER_STEPS.filter(q => (a[q] || 0) !== (b[q] || 0)).map(q => q + ACC_SIGNS[b[q] || 0]);
+}
+const keySigns = f => (f < 0 ? FLAT_ORDER_STEPS : SHARP_ORDER_STEPS).slice(0, Math.abs(f)).map(q => q + ACC_SIGNS[Math.sign(f)]);
 
 // Note lengths in quarter beats. 32nds and 64ths only come from imported files.
 const DUR_BEATS = { w: 4, h: 2, q: 1, 8: 0.5, 16: 0.25, 32: 0.125, 64: 0.0625 };
@@ -587,7 +597,7 @@ function parseMusicXML(xmlText) {
     if (pm) bpm = Math.round(parseFloat(pm.textContent));
   }
 
-  const notes = [], measureLengths = [], slurs = [], lineStarts = [];
+  const notes = [], measureLengths = [], slurs = [], lineStarts = [], keys = [];
   const openSlurs = {};
   let currentPosition = null;
   let voice = null; // keep one voice: the first one that appears
@@ -602,6 +612,10 @@ function parseMusicXML(xmlText) {
       if (el.tagName === 'attributes') {
         const dv = el.querySelector('divisions');
         if (dv) divisions = parseInt(dv.textContent, 10) || divisions;
+        const kf = el.querySelector('key fifths'), f = kf ? clamp(parseInt(kf.textContent, 10) || 0, -7, 7) : null;
+        // At the end of a bar it announces the key of the next one.
+        const bar = measureLengths.length + (count ? 1 : 0);
+        if (f != null && bar && f !== (keys.length ? keys[keys.length - 1].fifths : clamp(fifths, -7, 7))) keys.push({ bar, fifths: f });
         continue;
       }
       if (el.tagName === 'direction') {
@@ -663,7 +677,7 @@ function parseMusicXML(xmlText) {
   if (!notes.some(n => !n.isRest)) throw new Error('no playable notes found in this score');
   // Trailing empty measures (e.g. a part that rests at the end) are just noise here.
   while (measureLengths.length && measureLengths[measureLengths.length - 1] === 0) measureLengths.pop();
-  return { title, composer, partNote, clef, fifths: clamp(fifths, -7, 7), beats, beatType, bpm, measureLengths, slurs, notes,
+  return { title, composer, partNote, clef, fifths: clamp(fifths, -7, 7), beats, beatType, bpm, measureLengths, slurs, notes, keys: keys.filter(k => k.bar < measureLengths.length),
     lineStarts: lineStarts.filter(i => i < measureLengths.length) };
 }
 
@@ -721,6 +735,7 @@ function notesToMusicXML(p) {
   bars.forEach((bar, bi) => {
     xml += `    <measure number="${bi + 1}">\n`;
     if (bi > 0 && lengths && p.lineStarts && p.lineStarts.includes(bi)) xml += '      <print new-system="yes"/>\n';
+    if (bi > 0 && lengths && keyAt(p, bi) !== keyAt(p, bi - 1)) xml += `      <attributes><key><fifths>${keyAt(p, bi)}</fifths></key></attributes>\n`;
     if (bi === 0) {
       xml += `      <attributes><divisions>${DIV}</divisions><key><fifths>${p.fifths || 0}</fifths></key>` +
         `<time><beats>${p.beats || 4}</beats><beat-type>${p.beatType || 4}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>\n`;
@@ -1533,16 +1548,18 @@ function renderScore(wrap, host, o) {
   const boxW = Math.max(260, Math.floor(wrap.clientWidth) - 2);
   const k = clamp(boxW / 600, 0.7, 1);
   const LW = Math.floor(boxW / k);
-  const keySig = keyName(p.fifths || 0), timeSig = `${p.beats || 4}/${p.beatType || 4}`, clef = p.clef || 'treble';
-  const keyMap = keyAccidentalMap(p.fifths || 0);
-  const header = 45 + Math.abs(p.fifths || 0) * 11;
+  const bar0 = (o.firstBar || 1) - 1, keyOf = bi => keyAt(p, bar0 + bi), timeSig = `${p.beats || 4}/${p.beatType || 4}`, clef = p.clef || 'treble';
+  // Signs a change of key adds inside a line; the first bar shown just has its key.
+  const turns = bi => (bi > 0 && keyOf(bi) !== keyOf(bi - 1) ? Math.abs(keyOf(bi)) + keyChanges(keyOf(bi - 1), keyOf(bi)).length : 0);
   const bars = barsOf(o.notes, o.measureLengths, barBeatsOf(p));
   const lay = { vexNotes: [], lineOf: [], lines: [], LW, scale: k };
 
-  const minW = b => {
+  const header = bi => 45 + Math.abs(keyOf(bi)) * 11;
+  const minW = (b, bi) => {
+    const keyMap = keyAccidentalMap(keyOf(bi));
     const accs = b.notes.filter(n => !n.isRest && (n.alter || 0) !== (keyMap[n.step] || 0)).length;
     const fing = b.notes.filter(n => n.position === 3).length;
-    return 40 + b.notes.length * 30 + accs * 9 + b.notes.filter(n => n.dotted).length * 6 + fing * 2;
+    return 40 + turns(bi) * 11 + b.notes.length * 30 + accs * 9 + b.notes.filter(n => n.dotted).length * 6 + fing * 2;
   };
   let lines = [];
   let line = [], used = 0;
@@ -1552,13 +1569,13 @@ function renderScore(wrap, host, o) {
     const starts = new Set(o.lineStarts);
     bars.forEach((b, i) => { if (i && starts.has(i)) { lines.push(line); line = []; } line.push(i); });
     lines.push(line);
-    const crowded = lines.some((l, li) => l.reduce((t, bi, j) => t + minW(bars[bi]) + (j === 0 ? header + (bi === 0 ? 30 : 0) : 0), 0) > (LW - PAD_L - 10) * 1.3);
+    const crowded = lines.some((l, li) => l.reduce((t, bi, j) => t + minW(bars[bi], bi) + (j === 0 ? header(bi) + (bi === 0 ? 30 : 0) : 0), 0) > (LW - PAD_L - 10) * 1.3);
     if (!crowded) line = null; else { lines = []; line = []; }
   }
   if (line) bars.forEach((b, i) => {
-    const w = minW(b) + (line.length ? 0 : header + (i === 0 ? 30 : 0));
+    const w = minW(b, i) + (line.length ? 0 : header(i) + (i === 0 ? 30 : 0));
     if (line.length && (used + w > LW - PAD_L - 10 || line.length >= 4)) {
-      lines.push(line); line = []; used = minW(b) + header;
+      lines.push(line); line = []; used = minW(b, i) + header(i);
     } else used += w;
     line.push(i);
   });
@@ -1576,12 +1593,12 @@ function renderScore(wrap, host, o) {
     const y = 5 + li * SYS_H;
     if (!idxs.length) { // an empty piece (the editor before the first note)
       const s = new VF.Stave(PAD_L, y + STAVE_Y, LW - PAD_L - 10);
-      s.addClef(clef).addKeySignature(keySig).addTimeSignature(timeSig);
+      s.addClef(clef).addKeySignature(keyName(keyOf(0))).addTimeSignature(timeSig);
       s.setContext(ctx).draw();
       lay.lines.push({ y, top: s.getYForLine(0), spacing: s.getSpacingBetweenLines(), x0: PAD_L, x1: LW - 10 });
       return;
     }
-    const widths = idxs.map((bi, j) => minW(bars[bi]) + (j === 0 ? header + (bi === 0 ? 30 : 0) : 0));
+    const widths = idxs.map((bi, j) => minW(bars[bi], bi) + (j === 0 ? header(bi) + (bi === 0 ? 30 : 0) : 0));
     const total = widths.reduce((a, b) => a + b, 0);
     const avail = LW - PAD_L - 10;
     const stretch = li === lines.length - 1 && total < avail * 0.6 ? 1 : avail / total;
@@ -1590,16 +1607,20 @@ function renderScore(wrap, host, o) {
       const bar = bars[bi], w = widths[j] * stretch;
       const s = new VF.Stave(x, y + STAVE_Y, w);
       if (j === 0) {
-        s.addClef(clef).addKeySignature(keySig);
+        s.addClef(clef);
+        if (turns(bi)) s.addKeySignature(keyName(keyOf(bi)), keyName(keyOf(bi - 1))); else s.addKeySignature(keyName(keyOf(bi)));
         if (bi === 0) s.addTimeSignature(timeSig);
         s.setMeasure((o.firstBar || 1) + bi);
-      } else s.setBegBarType(VF.Barline.type.NONE);
+      } else {
+        s.setBegBarType(VF.Barline.type.NONE);
+        if (turns(bi)) s.addKeySignature(keyName(keyOf(bi)), keyName(keyOf(bi - 1))); // with naturals for what ends
+      }
       if (bi === bars.length - 1 && o.finalBar !== false) s.setEndBarType(VF.Barline.type.END);
       s.setContext(ctx).draw();
       if (j === 0) lay.lines.push({ y, top: s.getYForLine(0), spacing: s.getSpacingBetweenLines(), x0: x, x1: x });
       lay.lines[li].x1 = x + w;
 
-      const inBar = {}; // accidentals carry to the end of the bar
+      const keyMap = keyAccidentalMap(keyOf(bi)), inBar = {}; // accidentals carry to the end of the bar
       const vns = bar.notes.map((n, k) => {
         const gi = bar.start + k;
         const d = VF_DUR[n.vexDuration] || 'q';
@@ -2326,6 +2347,7 @@ function drillView() {
 /* ---------- 3D strings: the piece coming towards you along the fingerboard ---------- */
 // Every other slur, to see where the bow turns. Not a color of a string or a result.
 const SLUR_COLORS = ['#f1f3f8', '#fb923c'];
+const KEY_COLOR = '#ffd66b';
 const ROAD_STRINGS = [
   { name: 'G', color: '#a78bfa', w: 5 }, { name: 'D', color: '#60a5fa', w: 4 },
   { name: 'A', color: '#2dd4bf', w: 3 }, { name: 'E', color: '#f472b6', w: 2 },
@@ -2366,21 +2388,26 @@ const Road = {
     this.sig = '';
   },
 
-  /** Dragging the road: pull it towards you to go on, push it away to go back. */
+  /**
+   * Dragging the road: pull it towards you to go on, push it away to go back. A slow drag moves it
+   * exactly with the finger, to find a note; a fast one up to 8 times as far, to cross a long piece.
+   */
   grab(e) {
     if (!this.plan || e.button > 0) return;
-    this.held = { y: e.clientY, from: this.pos, pos: this.pos, moved: false };
+    this.held = { y: e.clientY, last: e.clientY, t: e.timeStamp || 0, speed: 0, pos: this.pos, moved: false };
     e.currentTarget.setPointerCapture(e.pointerId);
   },
   drag(e) {
     const g = this.held;
     if (!g) return;
-    const dy = e.clientY - g.y;
-    if (!g.moved && Math.abs(dy) < 5) return;
+    if (!g.moved && Math.abs(e.clientY - g.y) < 5) return;
     g.moved = true;
-    // At the play line the road follows the finger exactly.
+    const dy = e.clientY - g.last, ms = Math.max(1, (e.timeStamp || 0) - g.t);
+    g.last = e.clientY; g.t = e.timeStamp || 0;
+    g.speed += (Math.abs(dy) / ms - g.speed) * (1 - Math.exp(-ms / 40)); // px per ms, smoothed: touches jitter
+    const gain = clamp(1 + (g.speed - 0.3) * 5, 1, 8);
     const { starts, stretch } = this.plan, perBeat = this.h * 0.76 / ROAD_EYE * stretch;
-    g.pos = clamp(g.from + dy / perBeat, 0, starts[starts.length - 1]);
+    g.pos = clamp(g.pos + dy * gain / perBeat, 0, starts[starts.length - 1]);
     let i = noteAtBeat(g.pos);
     if (i + 1 < starts.length && starts[i + 1] - g.pos < g.pos - starts[i]) i++;
     scrubTo(i);
@@ -2411,7 +2438,9 @@ const Road = {
     }));
     // Room for the numbers of the short notes: all but the shortest tenth get a full head's length.
     const lens = items.map(q => q.len).sort((a, b) => a - b), stretch = clamp(1.1 / (lens[Math.floor(lens.length / 10)] || 1), 1, 3.2);
-    this.plan = { starts, items, bars, total: beat, stretch };
+    const keys = D.measureLengths.map((_, i) => ({ beat: bars[i].beat, fifths: keyAt(D.piece, D.from - 1 + i) })).filter((q, i, a) => !i || q.fifths !== a[i - 1].fifths);
+    keys.forEach((q, i) => { q.changes = i ? keyChanges(keys[i - 1].fifths, q.fifths) : []; });
+    this.plan = { starts, items, bars, keys, total: beat, stretch };
     this.pos = 0;
   },
 
@@ -2440,7 +2469,7 @@ const Road = {
   },
 
   draw(cx, W, H, t) {
-    const { items, bars, stretch } = this.plan, pos = this.pos;
+    const { items, bars, keys, stretch } = this.plan, pos = this.pos;
     const yFar = H * 0.02, yPlay = H * 0.78, half = Math.min(W * 0.46, H * 0.66, roadFull ? 640 : 360);
     const scale = z => ROAD_EYE / (ROAD_EYE + z);
     const Y = z => yFar + (yPlay - yFar) * scale(z);
@@ -2565,9 +2594,31 @@ const Road = {
         if (part > 0) { cx.lineWidth = 5; cx.globalAlpha = 1; cx.beginPath(); cx.ellipse(x, y - up, r * 1.2, r * 0.7, 0, -Math.PI / 2, -Math.PI / 2 + part * Math.PI * 2); cx.stroke(); }
       }
       if (r > 14 && !over) {
-        if (q.hint) text(q.hint, x + r * 1.12, y - up, Math.max(10, r * 0.42), '#e8e9ec', 'left');
+        if (q.hint) text(ACC_SIGNS[D.notes[q.i].alter || 0], x + r * 1.12, y - up, Math.max(14, r * 0.62), '#e8e9ec', 'left');
         if (q.shift) text(q.shift, x - r * 1.12, y - up, Math.max(11, r * 0.5), '#ffd66b', 'right');
       }
+    }
+
+    // A new key is a gate over the road with the notes that change, so it is seen well before it counts.
+    for (const q of keys.slice(1).reverse()) {
+      const z = (q.beat - pos) * stretch;
+      if (z < -0.4 || z > ROAD_FAR) continue;
+      const k = scale(z), x0 = X(-1, z), x1 = X(1, z), y = Y(z), size = Math.max(11, 30 * k), top = y - half * 0.62 * k, post = Math.max(2, 7 * k), label = q.changes.join(' ');
+      const wide = Math.max(x1 - x0, label.length * size * 0.66 + size), high = size * 1.6;
+      cx.globalAlpha = fade(z) * clamp(1 + z * 2.5, 0, 1);
+      cx.fillStyle = KEY_COLOR;
+      quad(0, 1, z - 0.05, z + 0.05); cx.fill();
+      cx.fillRect(x0 - post / 2, top, post, y - top); cx.fillRect(x1 - post / 2, top, post, y - top);
+      cx.fillRect(W / 2 - wide / 2, top - high, wide, high);
+      text(label, W / 2, top - high / 2, size, '#0b0d12');
+    }
+
+    // The key right now, in the corner; it stands out for a bar after a change.
+    const key = keys.reduce((m, q) => (q.beat <= pos + 0.01 ? q : m), keys[0]), fresh = key && key !== keys[0] && pos - key.beat < barBeatsOf(D.piece);
+    if (key) {
+      const signs = key.fifths ? keySigns(key.fifths) : fresh ? ['♮'] : [], size = fresh ? 24 : 17;
+      cx.globalAlpha = 1;
+      for (let r = 0; r * 4 < signs.length; r++) text(signs.slice(r * 4, r * 4 + 4).join(' '), 12, 10 + size * (0.6 + r * 1.25), size, fresh ? KEY_COLOR : '#cbd0dc', 'left');
     }
 
     cx.globalAlpha = 1;
@@ -3860,7 +3911,7 @@ const OMR = {
     const W = Math.round((len(corners[0], corners[1]) + len(corners[3], corners[2])) / 2);
     const Hh = Math.round((len(corners[0], corners[3]) + len(corners[1], corners[2])) / 2);
     if (!(W > 20 && Hh > 20 && W < 4 * Math.max(img0.w, img0.h) && Hh < 4 * Math.max(img0.w, img0.h))) return null;
-    return { corners, w: W, h: Hh, angle: deg, staves: good.length, verticals: vLines.length };
+    return { corners, w: W, h: Hh, angle: deg, staves: good.length, verticals: vLines.length, sp };
   },
 
   mul3(A, B) {
@@ -5511,7 +5562,7 @@ const SCAN = { stage: 'start', stream: null, timer: null, photo: null, corners: 
   parts: [], cur: 0, target: null, combined: null, saved: null, progress: '', hits: [], found: null,
   keep: true, mirror: true, mirrorAuto: true, deviceId: null, currentDevice: null, cameras: [], thumb: null, lastThumb: null, moved: true, still: 0 };
 const SCAN_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-const SCAN_MAX_SIDE = 3000; // photos are scaled down to this; more pixels only slow the reading
+const SCAN_MAX_SIDE = 3000, SCAN_MAX_AREA = 16e6; // iPhones can't draw a larger canvas
 const SCAN_FRAMES = 5;
 // Darker than this share of the paper's brightness counts as ink. Tuned on noisy synthetic frames
 // and real printed pages; reads at nearby levels fail in different places, so their vote is better.
@@ -5690,13 +5741,10 @@ async function scanCapture() {
       const blob = await Promise.race([ic.takePhoto({ imageWidth: maxW }), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 4000))]);
       const bmp = await createImageBitmap(blob);
       if (bmp.width > video.videoWidth * 1.3) {
-        const k = Math.min(1, SCAN_MAX_SIDE / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
-        c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+        const { canvas: c, grey: g, found } = scanOpen(bmp);
         SCAN.lastThumb = scanThumb(video);
         scanStopCamera();
         SCAN.photo = c;
-        const g = canvasGrey(c), found = OMR.rectify(g);
         SCAN.found = found;
         SCAN.corners = found ? found.corners.map(p => p.slice()) : [[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]];
         const img = found ? OMR.warp(g, found.corners, found.w, found.h) : g;
@@ -5807,18 +5855,38 @@ function scanCombine() {
     : OMR.join(P);
 }
 
+/**
+ * A picture as { canvas, grey, found }. 3000 px is enough for a few lines. On a full page the staff
+ * lines then come closer together than the reader works at (OMR_D), so it is opened larger.
+ */
+function scanOpen(bmp) {
+  const k = Math.min(1, SCAN_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const at = z => {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bmp.width * z); canvas.height = Math.round(bmp.height * z);
+    const cx = canvas.getContext('2d', { willReadFrequently: true });
+    cx.imageSmoothingQuality = 'high';
+    cx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const grey = canvasGrey(canvas);
+    return { canvas, grey, found: OMR.rectify(grey) };
+  };
+  const first = at(k);
+  if (k === 1 || !first.found) return first;
+  const z = Math.min(1, k * OMR_D * 1.15 / first.found.sp, Math.sqrt(SCAN_MAX_AREA / (bmp.width * bmp.height)));
+  if (z < k * 1.1) return first;
+  const larger = at(z);
+  return larger.found ? larger : first;
+}
+
 async function scanOpenFile(file, target = null) {
   if (!file) return;
   try {
     const bmp = await createImageBitmap(file);
-    const k = Math.min(1, SCAN_MAX_SIDE / Math.max(bmp.width, bmp.height));
-    const c = document.createElement('canvas');
-    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const { canvas: c, found } = scanOpen(bmp);
     scanStopCamera();
     SCAN.photo = c; SCAN.target = target; SCAN.error = null;
     const iw = c.width, ih = c.height, m = 0.04;
-    SCAN.found = OMR.rectify(canvasGrey(c));
+    SCAN.found = found;
     SCAN.corners = SCAN.found ? SCAN.found.corners.map(p => p.slice())
       : [[iw * m, ih * m], [iw * (1 - m), ih * m], [iw * (1 - m), ih * (1 - m)], [iw * m, ih * (1 - m)]];
     SCAN.stage = 'crop';
@@ -6257,7 +6325,7 @@ function scanView() {
    Pitch and timing are never judged together, and each step changes one thing from the one before.
    Practice runs on the same engine as the practice page: D.learn marks a piece opened here.
    ========================================================================= */
-const LEARN = { stage: 'pick', files: [], pages: [], piece: null, unsure: null, line: 0, sel: -1, undo: [], entryId: null, title: '', error: null, progress: '', job: 0, playing: null, layout: null, back: null, kept: null };
+const LEARN = { stage: 'pick', files: [], pages: [], piece: null, unsure: null, line: 0, sel: -1, undo: [], entryId: null, title: '', error: null, progress: '', job: 0, playing: null, layout: null, back: null, kept: null, read: null, samples: 0 };
 const LEARN_PASS = 0.75, LEARN_NEXT_MS = 6000;
 const LEARN_PART = [
   { view: 'road', mode: 'wait', k: 1, name: 'Find the notes', goal: 'Find the notes', how: 'Play the finger numbers. The music waits until each note is in tune. Rhythm does not count yet.' },
@@ -6382,7 +6450,7 @@ function learnFix() {
   const kept = LEARN.kept && LEARN.kept.id === level.id ? LEARN.kept : null;
   // The pictures still in memory, as long as the notes are the ones they were matched with.
   const fits = kept && kept.src.length === piece.notes.length;
-  Object.assign(LEARN, { files: kept ? kept.files : [], pages: fits ? kept.pages : [] });
+  Object.assign(LEARN, { files: kept ? kept.files : [], pages: fits ? kept.pages : [], read: fits ? kept.read : null });
   learnCheck(fits ? { ...piece, notes: piece.notes.map((n, k) => ({ ...n, src: kept.src[k] })) } : piece, new Set(), level.name, level.mine ? level.id : null);
   Object.assign(LEARN, { back: { trackId: track.id, id: level.id }, sel: i });
   LEARN.line = Math.max(0, learnLines().findIndex(([a, b]) => i >= learnBarStart(a) && i < learnBarStart(b)));
@@ -6769,7 +6837,128 @@ function learnPage() {
     h('div', { class: 'card' }, photo, score,
       h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => photo.click() }, '📷 Photo of sheet music'), h('button', { onclick: () => score.click() }, 'MusicXML file')),
       h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'Single-line violin music. For several pages, choose the pictures together, in order.')),
-    ['mine', 'pieces', 'warmups'].map(id => TRACK_BY_ID[id]).filter(t => t.levels.length).map(t => h('div', { class: 'card' }, h('h3', {}, t.name), h('div', { class: 'levels' }, t.levels.map((l, i) => row(t, l, i))))));
+    ['mine', 'pieces', 'warmups'].map(id => TRACK_BY_ID[id]).filter(t => t.levels.length).map(t => h('div', { class: 'card' }, h('h3', {}, t.name), h('div', { class: 'levels' }, t.levels.map((l, i) => row(t, l, i))))),
+    LEARN.samples ? h('div', { class: 'card' }, h('h3', {}, 'Improve the reading'),
+      h('p', { class: 'muted small' }, `Staves and corrections from ${LEARN.samples} scanned piece${LEARN.samples === 1 ? '' : 's'} are kept in this browser. Nothing is sent anywhere.`),
+      h('div', { class: 'row' }, h('button', { onclick: learnExport }, '⬇ Download'), armedButton('Delete', 'Delete them?', async () => { await Samples.clear(); LEARN.samples = 0; renderView(); }))) : null);
+}
+
+/* ---------- What the reader can learn from: staves with the right answers ---------- */
+/** IndexedDB, as a page of staves is about a megabyte: too much for localStorage. */
+const Samples = {
+  run(mode, work) {
+    return new Promise((yes, no) => {
+      const open = indexedDB.open('violin-trainer-samples', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('pieces', { keyPath: 'id' });
+      open.onerror = () => no(open.error);
+      open.onsuccess = () => {
+        const db = open.result, tx = db.transaction('pieces', mode), req = work(tx.objectStore('pieces'));
+        tx.oncomplete = () => { db.close(); yes(req.result); };
+        tx.onerror = tx.onabort = () => { db.close(); no(tx.error); };
+      };
+    });
+  },
+  put(item) { return this.run('readwrite', s => s.put(item)); },
+  all() { return this.run('readonly', s => s.getAll()); },
+  count() { return this.run('readonly', s => s.count()); },
+  clear() { return this.run('readwrite', s => s.clear()); },
+};
+async function learnCountSamples() {
+  try { LEARN.samples = await Samples.count(); } catch (e) { return; } // private browsing
+  if (currentView === 'learn' && LEARN.stage === 'pick') learnRedraw();
+}
+
+/**
+ * One staff as the trainer wants it (scripts/omr-real.js): the strip the network sees, the symbols
+ * that are surely right (labels), places surely empty of symbols (no) and columns where the answer
+ * isn't known (skip), so that nothing wrong is taught. notes are those of this staff.
+ */
+function learnStaffSample({ img, wide }, st, level, notes, { piece, read, unsure, gaps, gone }) {
+  const S = OMR.strip(img, st, level, wide), seen = OMR.recognise(S), px = NET.px, labels = [], skip = [], no = [];
+  const col = src => ((src.box[0] + src.box[2]) / 2 - S.x0) / S.u, rowOf = pos => NET.mid - (pos - 4) * px / 2;
+  const posOf = n => (n.isRest ? 4 : n.octave * 7 + DIATONIC_STEPS.indexOf(n.step) - 30), clsOf = n => (n.isRest ? { w: 'rw', h: 'rh', q: 'rq', 8: 'r8', 16: 'r16' } : { w: 'w', h: 'h' })[n.vexDuration] || (n.isRest ? null : 'q');
+  const mark = (cls, c, r, fixed = false) => labels.push({ cls, c: Math.round(c * 10) / 10, r, fixed });
+  const known = notes.map(n => {
+    const c = col(n.src), was = read.get(n.src), cls = clsOf(n), r = rowOf(posOf(n));
+    // Far from where it stands in the picture: the music was changed, not the reading.
+    if (!cls || !was || unsure.has(n) || (!n.isRest && !was.isRest && Math.abs(posOf(n) - posOf(was)) > 3)) { skip.push([c - px, c + px]); return null; }
+    mark(cls, c, r, cls !== clsOf(was) || posOf(n) !== posOf(was));
+    // Added by hand: where its sign or dot stands isn't known.
+    if ((n.alter || 0) !== (was.alter || 0)) skip.push([c - px * 3, c - px * 0.6]);
+    if (!n.dotted !== !was.dotted) skip.push([c + px * 0.6, c + px * 2.5]);
+    return { n, c, r };
+  }).filter(Boolean);
+  for (const [a, b] of gaps) skip.push([a ? col(a) + px * 0.6 : 0, b ? col(b) - px * 0.6 : S.W]);
+  const head = OMR.header(st, seen.map(q => OMR.placed(st, S, q))), same = (q, o) => o && q.c === o.c && q.r === o.r && q.cls === o.cls;
+  const times = { C: '4/4', cut: '2/2' }, timeOk = head.time && (times[head.time.cls] || head.time.cls) === `${piece.beats}/${piece.beatType}`;
+  const keysOk = head.keys.length === Math.abs(piece.fifths) && head.keys.every(k => k.cls === (piece.fifths > 0 ? 'sharp' : 'flat'));
+  const first = Math.min(S.W, ...known.map(k => k.c));
+  if (!head.clef || !keysOk) skip.push([0, first - px]);
+  for (const q of seen) {
+    const near = d => known.find(k => k.c - q.c > d[0] * px && k.c - q.c < d[1] * px), unknown = () => skip.push([q.c - px * 0.7, q.c + px * 0.7]);
+    if (/^(q|h|w|r.*)$/.test(q.cls)) {
+      if (labels.some(l => Math.abs(l.c - q.c) < px * 0.7)) continue;
+      // Deleted while checking, and no second note of a chord: there is no such symbol here.
+      if (gone.some(src => Math.abs(col(src) - q.c) < px * 0.7)) no.push([q.c, q.r]); else unknown();
+    } else if (same(q, head.clef)) mark('clef', q.c, NET.mid);
+    else if (same(q, head.time)) { if (timeOk) mark(q.cls, q.c, NET.mid); else unknown(); }
+    else if (head.keys.some(k => same(q, k))) { if (keysOk) mark(q.cls, q.c, q.r); }
+    else if (q.cls === 'dot') { const k = near([-2.5, -0.5]); if (k && k.n.dotted && Math.abs(k.r - q.r) <= px / 2) mark('dot', q.c, q.r); else unknown(); }
+    else {
+      const k = near([0.5, 3]), alter = { sharp: 1, flat: -1, nat: 0 }[q.cls];
+      if (k && !k.n.isRest && k.r === q.r && alter === (k.n.alter || 0)) mark(q.cls, q.c, q.r); else unknown();
+    }
+  }
+  const a = new Uint8Array(S.a.length);
+  for (let i = 0; i < a.length; i++) a[i] = S.a[i] * 196; // 1.3 at most
+  return { W: S.W, H: S.H, a, labels, skip: skip.filter(([x, y]) => y > x).map(z => z.map(Math.round)), no };
+}
+/** Keeps the staves of a checked piece, in the background and one at a time so the page stays quick. */
+async function learnCollect(id, { piece, pages, read, unsure }) {
+  try {
+    const staves = [], rest = () => new Promise(r => setTimeout(r, 20));
+    const staffOf = src => {
+      const P = pages[src.page].staves, x = (src.box[0] + src.box[2]) / 2, y = (src.box[1] + src.box[3]) / 2;
+      return P.reduce((m, q) => (Math.abs(OMR.lineY(q, 2, x) - y) < Math.abs(OMR.lineY(m, 2, x) - y) ? q : m));
+    };
+    const at = new Map(piece.notes.filter(n => n.src).map(n => [n, staffOf(n.src)])), kept = new Set(piece.notes.map(n => n.src));
+    for (const [k, page] of pages.entries()) {
+      const level = OMR.paperLevel(page.img, OMR_D * 3 + 1);
+      for (const st of page.staves) {
+        const notes = piece.notes.filter(n => at.get(n) === st);
+        if (!notes.length) continue;
+        await rest();
+        // Notes without a place in the picture stand somewhere between their neighbours.
+        const gaps = [];
+        piece.notes.forEach((n, i) => {
+          if (n.src) return;
+          let a = i, b = i;
+          while (a >= 0 && !piece.notes[a].src) a--;
+          while (b < piece.notes.length && !piece.notes[b].src) b++;
+          const before = piece.notes[a], after = piece.notes[b], here = q => q && at.get(q) === st;
+          if (here(before) || here(after)) gaps.push([here(before) ? before.src : null, here(after) ? after.src : null]);
+        });
+        const gone = [...read.keys()].filter(src => src.page === k && !kept.has(src) && staffOf(src) === st);
+        staves.push(learnStaffSample(page, st, level, notes, { piece, read, unsure, gaps, gone }));
+      }
+    }
+    if (staves.length) await Samples.put({ id, date: today(), staves });
+    learnCountSamples();
+  } catch (e) { console.error(e); } // only a help for later: never in the way of practising
+}
+const bytesToBase64 = a => { let t = ''; for (let i = 0; i < a.length; i += 8192) t += String.fromCharCode(...a.subarray(i, i + 8192)); return btoa(t); };
+async function learnExport() {
+  try {
+    const pieces = (await Samples.all()).map(p => ({ id: p.id, date: p.date, staves: p.staves.map(s => ({ ...s, a: bytesToBase64(s.a) })) }));
+    let blob = new Blob([JSON.stringify({ format: 1, px: NET.px, mid: NET.mid, pieces })], { type: 'application/json' }), name = `violin-reading-${today()}.json`;
+    if (window.CompressionStream) { blob = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob(); name += '.gz'; }
+    const file = new File([blob], name, { type: 'application/octet-stream' });
+    // An app on the iPhone's Home Screen has no downloads; its share sheet can save the file.
+    if (navigator.standalone && navigator.canShare && navigator.canShare({ files: [file] })) return await navigator.share({ files: [file] });
+    const a = h('a', { href: URL.createObjectURL(file), download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) { if (e.name !== 'AbortError') toast(`Could not make the file: ${e.message}`, 5000); }
 }
 
 /* ---------- Reading a picture ---------- */
@@ -6790,10 +6979,7 @@ async function learnRead(files) {
     for (const [k, file] of pictures.entries()) {
       const page = pictures.length > 1 ? `Page ${k + 1} of ${pictures.length}: ` : '';
       await say(page + 'finding the music…');
-      const bmp = await createImageBitmap(file), z = Math.min(1, SCAN_MAX_SIDE / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
-      c.width = Math.round(bmp.width * z); c.height = Math.round(bmp.height * z);
-      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-      const grey = canvasGrey(c), found = OMR.rectify(grey), img = found ? OMR.warp(grey, found.corners, found.w, found.h) : grey;
+      const { grey, found } = scanOpen(await createImageBitmap(file)), img = found ? OMR.warp(grey, found.corners, found.w, found.h) : grey;
       const first = parts[0] && parts[0].piece, known = first ? { fifths: first.fifths, beats: first.beats, beatType: first.beatType, position: parts[k - 1].piece.endPosition } : {};
       const reads = [];
       let err = null;
@@ -6803,7 +6989,7 @@ async function learnRead(files) {
         try { reads.push(OMR.read(img, { ...known, ink })); } catch (e) { err = e; }
       }
       if (!reads.length) throw new Error(`${page}${err ? err.message : 'no music found.'}`);
-      parts.push(learnVote(reads, !first, known));
+      parts.push({ ...learnVote(reads, !first, known), wide: OMR.widths.get(img) || 1 });
     }
     const all = parts.length > 1 ? OMR.join(parts) : { piece: parts[0].piece, unsure: parts[0].unsure, offsets: [0], cuts: [0] };
     // Where each note stands in its picture.
@@ -6813,7 +6999,8 @@ async function learnRead(files) {
       if (hd || rest) n.src = { page: k, box: hd ? hd.box : [rest.c.x0, rest.c.y0, rest.c.x1, rest.c.y1] };
     }));
     LEARN.files = pictures;
-    LEARN.pages = parts.map(p => ({ img: p.reads[p.ref].img, staves: p.reads[p.ref].staves }));
+    LEARN.pages = parts.map(p => ({ img: p.reads[p.ref].img, staves: p.reads[p.ref].staves, wide: p.wide }));
+    LEARN.read = new Map(all.piece.notes.filter(n => n.src).map(n => [n.src, { ...n }]));
     learnCheck(all.piece, new Set(all.unsure.map(i => all.piece.notes[i])), '');
   } catch (e) {
     console.error(e);
@@ -6898,7 +7085,7 @@ function learnMove(d) {
   const n = LEARN.piece.notes[LEARN.sel];
   if (!n || n.isRest) return;
   const at = n.octave * 7 + DIATONIC_STEPS.indexOf(n.step) + d, step = DIATONIC_STEPS[mod(at, 7)];
-  learnChange({ step, octave: Math.floor(at / 7), alter: keyAccidentalMap(LEARN.piece.fifths || 0)[step] || 0 });
+  learnChange({ step, octave: Math.floor(at / 7), alter: keyAccidentalMap(keyAt(LEARN.piece, learnBarOf(LEARN.sel)))[step] || 0 });
 }
 function learnInsert() {
   const i = LEARN.sel;
@@ -6911,6 +7098,8 @@ function learnInsert() {
     LEARN.sel = i + 1;
   });
 }
+/** Key changes after bar b move along when a bar goes (d = -1) or comes (1). */
+function learnShiftKeys(p, b, d) { if (p.keys) p.keys = p.keys.map(k => (k.bar > b ? { ...k, bar: k.bar + d } : k)); }
 function learnDelete() {
   const i = LEARN.sel;
   if (i < 0 || LEARN.piece.notes.length < 2) return;
@@ -6920,7 +7109,7 @@ function learnDelete() {
     p.notes.splice(i, 1);
     p.slurs.forEach(s => { if (s.start > i) s.start--; if (s.stop >= i) s.stop--; });
     p.slurs = p.slurs.filter(s => s.stop > s.start);
-    if (!--p.measureLengths[b]) { p.measureLengths.splice(b, 1); p.lineStarts = p.lineStarts.map(x => (x > b ? x - 1 : x)).filter((x, k, a) => x > 0 && a.indexOf(x) === k); }
+    if (!--p.measureLengths[b]) { p.measureLengths.splice(b, 1); learnShiftKeys(p, b, -1); p.lineStarts = p.lineStarts.map(x => (x > b ? x - 1 : x)).filter((x, k, a) => x > 0 && a.indexOf(x) === k); }
     LEARN.sel = Math.min(i, p.notes.length - 1);
   });
 }
@@ -6932,9 +7121,11 @@ function learnBarLine() {
     const b = learnBarOf(i), s = learnBarStart(b);
     if (i === s) {
       p.measureLengths.splice(b - 1, 2, p.measureLengths[b - 1] + p.measureLengths[b]);
+      learnShiftKeys(p, b - 1, -1);
       p.lineStarts = p.lineStarts.filter(x => x !== b).map(x => (x > b ? x - 1 : x));
     } else {
       p.measureLengths.splice(b, 1, i - s, p.measureLengths[b] - (i - s));
+      learnShiftKeys(p, b, 1);
       p.lineStarts = p.lineStarts.map(x => (x > b ? x + 1 : x));
     }
   });
@@ -6957,8 +7148,9 @@ function learnSlur() {
 function learnKeySig(fifths) {
   learnEdit(p => {
     const was = keyAccidentalMap(p.fifths || 0), now = keyAccidentalMap(fifths);
-    p.notes = p.notes.map(n => {
-      if (n.isRest || (n.alter || 0) !== (was[n.step] || 0) || (was[n.step] || 0) === (now[n.step] || 0)) return n;
+    const end = p.keys && p.keys.length ? learnBarStart(p.keys[0].bar) : p.notes.length; // later keys stay
+    p.notes = p.notes.map((n, i) => {
+      if (i >= end || n.isRest || (n.alter || 0) !== (was[n.step] || 0) || (was[n.step] || 0) === (now[n.step] || 0)) return n;
       const q = { ...n, alter: now[n.step] || 0 };
       q.midi = midiOfNote(q.step, q.alter, q.octave);
       if (LEARN.unsure.delete(n)) LEARN.unsure.add(q);
@@ -6989,7 +7181,7 @@ function learnCheckView() {
         h('div', { class: 'seg' }, [[-1, '♭', 'Flat'], [0, '♮', 'Natural'], [1, '♯', 'Sharp']].map(([a, s, t]) => h('button', { class: (n.alter || 0) === a ? 'sel' : '', title: t, 'aria-label': t, onclick: () => learnChange({ alter: a }) }, s)))],
       h('div', { class: 'seg dur' }, dur.map(([d, s]) => h('button', { class: n.vexDuration === d ? 'sel' : '', title: DUR_WORDS[d], 'aria-label': DUR_WORDS[d], onclick: () => learnChange({ vexDuration: d }) }, s))),
       btn('.', 'Dotted', () => learnChange({ dotted: !n.dotted }), n.dotted),
-      btn('Rest', 'Note or rest', () => learnChange(n.isRest ? { isRest: false, step: 'B', alter: keyAccidentalMap(p.fifths || 0).B || 0, octave: 4 } : { isRest: true, midi: null, position: undefined, bow: undefined }), n.isRest),
+      btn('Rest', 'Note or rest', () => learnChange(n.isRest ? { isRest: false, step: 'B', alter: keyAccidentalMap(keyAt(p, learnBarOf(LEARN.sel))).B || 0, octave: 4 } : { isRest: true, midi: null, position: undefined, bow: undefined }), n.isRest),
       btn('Slur', 'Slur to the next note', learnSlur, p.slurs.some(s => s.start <= L.sel && s.stop > L.sel)),
       btn('| Bar line', 'Bar line in front of this note', learnBarLine, L.sel > 0 && learnBarStart(learnBarOf(L.sel)) === L.sel, L.sel < 1),
       btn('+ Add', 'Add a note after this one', learnInsert), btn('Delete', 'Delete this note (keyboard: Delete)', learnDelete),
@@ -7090,7 +7282,8 @@ function learnSave() {
   // A built-in piece can't be changed: the copy takes over what was learned.
   const from = L.back && all[`${L.back.trackId}:${L.back.id}`];
   if (from && !L.entryId) { all[`mine:${entry.id}`] = JSON.parse(JSON.stringify(from)); toast(`Your corrected copy "${entry.title}" is in My pieces.`, 4000); }
-  const kept = L.pages.length ? { id: entry.id, files: L.files, pages: L.pages, src: L.piece.notes.map(n => n.src) } : L.kept;
+  const kept = L.pages.length ? { id: entry.id, files: L.files, pages: L.pages, src: L.piece.notes.map(n => n.src), read: L.read } : L.kept;
+  if (L.pages.length && L.read && settings.learnSamples !== false) learnCollect(entry.id, { piece: L.piece, pages: L.pages, read: L.read, unsure: new Set(L.unsure) });
   Object.assign(L, { stage: 'pick', files: [], pages: [], piece: null, unsure: null, undo: [], entryId: null, back: null, kept });
   Store.save();
   learnOpen('mine', TRACK_BY_ID.mine.levels.findIndex(l => l.id === entry.id));
@@ -7113,7 +7306,9 @@ function learnSaveView() {
       h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: learnSave }, 'Save and start →'), h('span', { class: 'spacer' }),
         L.files.length ? h('button', { onclick: learnDownloadPictures }, `⬇ Original picture${L.files.length > 1 ? 's' : ''}`) : null,
         h('button', { onclick: () => { const p = learnPiece(); downloadText(notesToMusicXML(p), safeFileName(p.title) + '.musicxml', 'application/vnd.recordare.musicxml+xml'); } }, '⬇ Notes (MusicXML)')),
-      L.files.length ? h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'The picture itself is not kept in the browser. Download it here if you need it later.') : null));
+      L.files.length ? h('p', { class: 'muted small' }, 'The picture itself is not kept in the browser. Download it here if you need it later.') : null,
+      L.pages.length ? h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: settings.learnSamples !== false, onchange: e => { settings.learnSamples = e.target.checked; Store.save(); } }), 'Keep the staves and my corrections, to improve the reading') : null,
+      L.pages.length ? h('p', { class: 'muted small', style: 'margin-bottom:0' }, 'They stay in this browser until you download them from the Learn page.') : null));
 }
 
 /* =========================================================================
@@ -7252,6 +7447,7 @@ function boot() {
   });
   window.addEventListener('keydown', onKeyDown);
   learnSwipes();
+  learnCountSamples();
   document.addEventListener('fullscreenchange', fullscreenChanged);
   document.addEventListener('webkitfullscreenchange', fullscreenChanged);
   let resizeT = null;
